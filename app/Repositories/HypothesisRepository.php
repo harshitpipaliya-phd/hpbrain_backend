@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repositories;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -15,6 +16,10 @@ use Illuminate\Support\Facades\DB;
  */
 final class HypothesisRepository extends BaseRepository
 {
+    public function __construct(private readonly GraphOutbox $outbox)
+    {
+    }
+
     protected function table(): string
     {
         return 'hpbrain_hypotheses';
@@ -53,12 +58,38 @@ final class HypothesisRepository extends BaseRepository
         // on an INSERT and would silently no-op on some drivers.
         DB::table($this->table())->insert($row);
 
+        // Phase 1 KG/CG: node plus the 'has_hypothesis' edge GraphVocabulary
+        // declares for hpbrain_hypotheses.case_id — present on every real
+        // caller (HypothesisController::store() requires it).
+        $this->outbox->node((string) $row['tenant_id'], 'Hypothesis', (string) $row['id'], [
+            'root_cause_family' => $row['root_cause_family'] ?? null,
+            'status'            => $row['status'] ?? null,
+            'confidence'        => $row['confidence'] ?? null,
+        ]);
+
+        if (! empty($row['case_id'])) {
+            $this->outbox->relationship(
+                (string) $row['tenant_id'],
+                'has_hypothesis',
+                'Case',
+                (string) $row['case_id'],
+                'Hypothesis',
+                (string) $row['id'],
+            );
+        }
+
         return $row;
     }
 
     public function updateFields(string $tenantId, string $id, array $fields): ?array
     {
         $this->scoped($tenantId)->where('id', $id)->update($fields);
+
+        // Phase 1 KG/CG: keep the synced node's status current rather than
+        // frozen at creation time (same pattern DecisionRepository uses).
+        if (array_key_exists('status', $fields)) {
+            $this->outbox->node($tenantId, 'Hypothesis', $id, ['status' => $fields['status']]);
+        }
 
         return $this->findById($tenantId, $id);
     }

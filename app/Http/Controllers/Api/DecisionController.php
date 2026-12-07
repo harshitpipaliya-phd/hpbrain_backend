@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Domain\Events\EventPublisher;
 use App\Domain\Events\LoopEvent;
+use App\Domain\Graph\Sync\GraphOutbox;
 use App\Http\Controllers\Controller;
 use App\Repositories\DecisionRepository;
 use Illuminate\Http\JsonResponse;
@@ -34,6 +35,7 @@ final class DecisionController extends Controller
     public function __construct(
         private readonly DecisionRepository $repository,
         private readonly EventPublisher $events,
+        private readonly GraphOutbox $outbox,
     ) {
     }
 
@@ -188,6 +190,10 @@ final class DecisionController extends Controller
                         'approval_note' => $note,
                     ]);
 
+                // Phase 1 KG/CG: this update bypasses DecisionRepository, so
+                // the synced node's status is refreshed here directly.
+                $this->outbox->node($tenant, 'Decision', $id, ['status' => 'approved']);
+
                 $this->writeAudit($request, $tenant, $id, 'decision.approve', [
                     'status'        => ['from' => $status, 'to' => 'approved'],
                     'approval_note' => $note,
@@ -254,6 +260,9 @@ final class DecisionController extends Controller
                     'approved_date' => now()->format('Y-m-d H:i:s'),
                     'approval_note' => $data['note'],
                 ]);
+
+            // Phase 1 KG/CG: same reason as approve() above.
+            $this->outbox->node($tenant, 'Decision', $id, ['status' => 'rejected']);
 
             $this->writeAudit($request, $tenant, $id, 'decision.reject', [
                 'status'        => ['from' => $status, 'to' => 'rejected'],

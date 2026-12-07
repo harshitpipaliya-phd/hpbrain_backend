@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Cases;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
@@ -52,6 +53,10 @@ final class CaseSignalLinker
 
     public const RELATED = 'related';
 
+    public function __construct(private readonly GraphOutbox $outbox)
+    {
+    }
+
     /**
      * Record the signal a case is about, in both places, atomically.
      *
@@ -95,6 +100,13 @@ final class CaseSignalLinker
                 ]);
 
             $this->insertLink($tenantId, $caseId, $signalId, self::PRIMARY, $actorId);
+
+            // Phase 1 KG/CG: the single place GraphVocabulary's 'opened_case'
+            // edge (hpbrain_cases.signal_id) is enqueued — this is the single
+            // writer for that column, so it is also the single writer for
+            // the fact derived from it, covering both CaseController::store()
+            // and OpenCasesForSignals' automated path identically.
+            $this->outbox->relationship($tenantId, 'opened_case', 'Signal', $signalId, 'Case', $caseId);
         });
     }
 

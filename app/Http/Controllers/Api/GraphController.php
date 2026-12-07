@@ -219,14 +219,43 @@ final class GraphController extends Controller
         // id belonging to another organization produces: the projection looks it
         // up under THIS tenant and finds nothing.
         return $detail === null
-            ? response()->json(['error' => 'entity_not_found', 'label' => $label, 'id' => $id], 404)
-            : response()->json($detail);
+            ? response()->json(['error' => 'entity_not_found', 'label' => $label, 'id' => $id, 'source' => $this->graph->source()], 404)
+            : response()->json($detail + ['source' => $this->graph->source()]);
     }
 
     /** GET graph/{tenantId}/summary — the metric strip, without the graph. */
     public function summary(Request $request): JsonResponse
     {
         return $this->guard(fn (): array => ['summary' => $this->graph->summary($this->tenantId($request))]);
+    }
+
+    /**
+     * GET graph/{tenantId}/path?fromLabel=&fromId=&toLabel=&toId=&maxHops= —
+     * Phase 3 Centralized KG's path-finding requirement. See
+     * GraphQueryPort::path() for why the two implementations answer this so
+     * differently — the response always says which one did, via `source`.
+     */
+    public function path(Request $request): JsonResponse
+    {
+        $fromLabel = (string) $request->query('fromLabel', '');
+        $fromId = (string) $request->query('fromId', '');
+        $toLabel = (string) $request->query('toLabel', '');
+        $toId = (string) $request->query('toId', '');
+
+        if ($fromLabel === '' || $fromId === '' || $toLabel === '' || $toId === '') {
+            return response()->json(['error' => 'from_and_to_required'], 422);
+        }
+
+        $maxHops = max(1, min(6, (int) $request->query('maxHops', '4')));
+
+        return $this->guard(fn (): array => $this->graph->path(
+            $this->tenantId($request),
+            $fromLabel,
+            $fromId,
+            $toLabel,
+            $toId,
+            $maxHops,
+        ));
     }
 
     /**
@@ -301,7 +330,13 @@ final class GraphController extends Controller
     private function guard(Closure $read): JsonResponse
     {
         try {
-            return response()->json($read());
+            $result = $read();
+
+            // Phase 3 Centralized KG: every result says which store actually
+            // answered it. A method that already sets its own `source` (e.g.
+            // GraphQueryPort::path(), which reports it per-branch) is left
+            // alone — `+` keeps an existing key over this default.
+            return response()->json($result + ['source' => $this->graph->source()]);
         } catch (Throwable $e) {
             return $this->failed($e);
         }
@@ -318,6 +353,7 @@ final class GraphController extends Controller
             'edges'     => [],
             'truncated' => [],
             'results'   => [],
+            'source'    => $this->graph->source(),
         ], 503);
     }
 }

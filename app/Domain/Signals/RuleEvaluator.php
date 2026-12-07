@@ -6,6 +6,7 @@ namespace App\Domain\Signals;
 
 use App\Domain\Events\EventPublisher;
 use App\Domain\Events\LoopEvent;
+use App\Domain\Graph\Sync\GraphOutbox;
 use App\Domain\Universal\EntityResolver;
 use App\Domain\Universal\ResolvedSource;
 use Illuminate\Support\Facades\DB;
@@ -59,6 +60,7 @@ final class RuleEvaluator
         private readonly EventPublisher $events,
         private readonly EntityResolver $resolver,
         private readonly SignalSubject $subject,
+        private readonly GraphOutbox $outbox,
     ) {
     }
 
@@ -597,6 +599,18 @@ final class RuleEvaluator
                     'created_date'   => now()->format('Y-m-d H:i:s'),
                 ]);
 
+                // Phase 1 KG/CG: same fact OperationalSignalWriter::raise()
+                // enqueues for its own Signal inserts — this rule-detection
+                // path writes hpbrain_signals directly and must enqueue its
+                // own, there is no shared repository call site to do it for it.
+                $this->outbox->node($tenantId, 'Signal', $signalId, [
+                    'source'         => $data['source'],
+                    'classification' => $data['classification'],
+                    'priority'       => $data['priority'],
+                    'severity'       => $data['severity'],
+                    'status'         => 'new',
+                ]);
+
                 // Now that the signal exists, its evidence can point at it.
                 foreach ($evidenceRows as $row) {
                     $this->createEvidence($tenantId, $signalId, $row['id'], $row['content']);
@@ -640,6 +654,18 @@ final class RuleEvaluator
             'created_by'    => self::ACTOR,
             'created_date'  => now()->format('Y-m-d H:i:s'),
         ]);
+
+        // Phase 1 KG/CG: node plus the 'supported_by' edge GraphVocabulary
+        // declares for hpbrain_evidence.signal_id — same pair
+        // EvidenceRepository::insert() enqueues, this path has no shared
+        // call site to do it for it.
+        $this->outbox->node($tenantId, 'Evidence', $evidenceId, [
+            'source'        => $content['source'],
+            'evidence_type' => 'observation',
+            'status'        => 'active',
+        ]);
+
+        $this->outbox->relationship($tenantId, 'supported_by', 'Signal', $signalId, 'Evidence', $evidenceId);
 
         return $evidenceId;
     }

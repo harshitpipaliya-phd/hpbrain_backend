@@ -7,6 +7,8 @@ namespace App\Http\Controllers\Api;
 use App\Domain\Ai\AiGateway;
 use App\Domain\Graph\GraphBuilder;
 use App\Domain\Graph\GraphQueryPort;
+use App\Domain\Graph\GraphVocabulary;
+use App\Domain\Graph\Sync\GraphOutbox;
 use App\Http\Controllers\Concerns\BuildsGraphRagNarrative;
 use App\Http\Controllers\Controller;
 use App\Repositories\CapabilityRepository;
@@ -32,8 +34,10 @@ final class CapabilityController extends Controller
      */
     private const NARRATABLE_LABELS = ['Organization', 'Person'];
 
-    public function __construct(private readonly CapabilityRepository $repository)
-    {
+    public function __construct(
+        private readonly CapabilityRepository $repository,
+        private readonly GraphOutbox $outbox,
+    ) {
     }
 
     public function index(Request $request): JsonResponse
@@ -229,6 +233,16 @@ final class CapabilityController extends Controller
         ];
 
         DB::table('hpbrain_capability_assignments')->insert($row);
+
+        // Phase 1 KG/CG: 'has_capability' is declared on exactly this table
+        // (hpbrain_capability_assignments.target_type/target_id). JobRole is
+        // a valid targetType here but is not a GraphVocabulary label in
+        // Phase 1 — isKnownLabel() guards that case into "no edge yet"
+        // rather than an exception, the honest answer for a target this
+        // phase's graph does not model.
+        if (GraphVocabulary::isKnownLabel($data['targetType'])) {
+            $this->outbox->relationship($tenant, 'has_capability', $data['targetType'], $data['targetId'], 'Capability', $id);
+        }
 
         return response()->json($row, 201);
     }

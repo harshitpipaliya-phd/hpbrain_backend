@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repositories;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -15,6 +16,10 @@ use Illuminate\Support\Facades\DB;
  */
 final class EvidenceRepository extends BaseRepository
 {
+    public function __construct(private readonly GraphOutbox $outbox)
+    {
+    }
+
     protected function table(): string
     {
         return 'hpbrain_evidence';
@@ -94,6 +99,27 @@ final class EvidenceRepository extends BaseRepository
         // NOT scoped(): scoped() applies a WHERE clause, which is meaningless
         // on an INSERT and would silently no-op on some drivers.
         DB::table($this->table())->insert($row);
+
+        // Phase 1 KG/CG: node plus, when this row already names its signal
+        // (EvidenceController::store() always passes one; a generic insert()
+        // caller may not), the 'supported_by' edge GraphVocabulary declares
+        // for hpbrain_evidence.signal_id.
+        $this->outbox->node((string) $row['tenant_id'], 'Evidence', (string) $row['id'], [
+            'source'        => $row['source'] ?? null,
+            'evidence_type' => $row['evidence_type'] ?? null,
+            'status'        => $row['status'] ?? null,
+        ]);
+
+        if (! empty($row['signal_id'])) {
+            $this->outbox->relationship(
+                (string) $row['tenant_id'],
+                'supported_by',
+                'Signal',
+                (string) $row['signal_id'],
+                'Evidence',
+                (string) $row['id'],
+            );
+        }
 
         return $row;
     }
