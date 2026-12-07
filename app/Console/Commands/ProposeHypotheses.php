@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use App\Domain\Universal\EntityResolver;
 use App\Domain\Signals\RuleCauseMetadata;
 use Illuminate\Console\Command;
@@ -139,7 +140,7 @@ final class ProposeHypotheses extends Command
 
     protected $description = 'Propose a root-cause hypothesis for signals whose rule states a real cause';
 
-    public function handle(EntityResolver $resolver, RuleCauseMetadata $metadata): int
+    public function handle(EntityResolver $resolver, RuleCauseMetadata $metadata, GraphOutbox $outbox): int
     {
         $only = $this->option('tenant');
         $limit = (int) $this->option('limit');
@@ -178,6 +179,16 @@ final class ProposeHypotheses extends Command
                     }
 
                     DB::table('hpbrain_hypotheses')->insert($proposal);
+
+                    // Phase 1 KG/CG: this command writes hpbrain_hypotheses
+                    // directly rather than through HypothesisRepository.
+                    $outbox->node($tenantId, 'Hypothesis', $proposal['id'], [
+                        'root_cause_family' => $proposal['root_cause_family'],
+                        'status'            => $proposal['status'],
+                        'confidence'        => $proposal['confidence'],
+                    ]);
+                    $outbox->relationship($tenantId, 'has_hypothesis', 'Case', $proposal['case_id'], 'Hypothesis', $proposal['id']);
+
                     $written++;
 
                     $this->line(sprintf('  + %s → case %s  %s @ %.4f  "%s"  evidence=%d',

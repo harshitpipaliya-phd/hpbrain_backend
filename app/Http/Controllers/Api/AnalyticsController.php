@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api;
 
+use App\Domain\Graph\GraphQueryPort;
 use App\Domain\Organization\OrganizationStructureService;
 use App\Domain\Universal\EntityResolver;
+use App\Http\Controllers\Concerns\BuildsGraphRagNarrative;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -44,6 +46,8 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  */
 final class AnalyticsController extends Controller
 {
+    use BuildsGraphRagNarrative;
+
     public function __construct(
         private readonly EntityResolver $resolver,
         private readonly OrganizationStructureService $structure,
@@ -53,6 +57,9 @@ final class AnalyticsController extends Controller
     /** Statuses that count as a decision having been accepted. */
     private const APPROVED = ['approved', 'accepted'];
     private const REJECTED = ['rejected', 'declined'];
+
+    /** AiGateway service name — the hpbrain_ai_executions row for this verb is traced under this. */
+    private const EXECUTIVE_GRAPH_BRIEFING_SERVICE = 'executive_graph_briefing';
 
     public function index(Request $request): JsonResponse
     {
@@ -268,6 +275,156 @@ final class AnalyticsController extends Controller
             // Mirrors recommendationAccuracy, so it mirrors its null too.
             'successRate'      => $statistics['outcomes']['recommendationAccuracy'],
         ]);
+    }
+
+    /**
+     * GET /analytics/{tenantId}/executive-summary/narrative
+     *
+     * Document's 5.6, built on top of executiveSummary() (above) rather than
+     * recomputing anything — same reason every other narrative in this
+     * project reuses an existing retrieval step: the figures must never be
+     * able to disagree with the ones the dashboard itself shows. Grounded
+     * only in intelligenceScore, topRisks, pendingRecommendations and
+     * organizationalKnowledge; a component this controller's own "null, not
+     * zero" rule left unmeasured is passed through as unmeasured, never
+     * guessed at by the model.
+     */
+    public function executiveNarrative(Request $request, \App\Domain\Ai\AiGateway $ai): JsonResponse
+    {
+        $summaryResponse = $this->executiveSummary($request);
+        $summary = json_decode((string) $summaryResponse->getContent(), true) ?: [];
+
+        if (!$ai->isConfigured()) {
+            return response()->json($summary + ['narrative' => null, 'narrativeStatus' => 'ai_not_configured']);
+        }
+
+        try {
+            $response = $ai->complete(
+                new \App\Domain\Ai\AiRequest(
+                    systemPrompt: $this->executiveNarrativeSystemPrompt(),
+                    userPrompt: $this->executiveNarrativeUserPrompt($summary),
+                    responseSchema: ['narrative' => 'string, 3-5 sentences of plain language for a leadership briefing'],
+                    maxTokens: 700,
+                    temperature: 0.2,
+                ),
+                tenantId: $this->tenantId($request),
+                actorId: $this->actorId($request),
+                service: 'executive_summary_narrative',
+            );
+        } catch (\Throwable $e) {
+            return response()->json($summary + ['narrative' => null, 'narrativeStatus' => 'ai_call_failed']);
+        }
+
+        $json = $response->json();
+
+        if ($json === null || !isset($json['narrative'])) {
+            return response()->json($summary + ['narrative' => null, 'narrativeStatus' => 'ai_response_not_json']);
+        }
+
+        return response()->json($summary + ['narrative' => trim((string) $json['narrative']), 'narrativeStatus' => 'ok']);
+    }
+
+    private function executiveNarrativeSystemPrompt(): string
+    {
+        return 'You are briefing a leadership team on their organization\'s intelligence summary. Use only '
+            . 'the figures given - never invent a number, risk, or recommendation not present in the input. '
+            . 'When a figure is null, say it is not yet measured rather than treating it as zero or omitting '
+            . 'it silently. Lead with the single most important thing: the highest-scored open risk, or the '
+            . 'count of pending recommendations if no risk is more pressing. Keep the answer to 3-5 sentences.';
+    }
+
+    /** @param array<string,mixed> $summary */
+    private function executiveNarrativeUserPrompt(array $summary): string
+    {
+        $score = $summary['intelligenceScore'] ?? [];
+        $lines = [sprintf(
+            'Intelligence score: %s (%s).',
+            $score['score'] ?? 'not measured',
+            $score['basis'] ?? ''
+        )];
+
+        $lines[] = sprintf(
+            'Open cases: %d. Open decisions: %d. Pending recommendations: %d.',
+            $summary['openCases'] ?? 0,
+            $summary['openDecisionsCount'] ?? 0,
+            count($summary['pendingRecommendations'] ?? [])
+        );
+
+        $risks = $summary['topRisks'] ?? [];
+        if ($risks !== []) {
+            $lines[] = '';
+            $lines[] = 'Top open risks (highest score first):';
+            foreach (array_slice($risks, 0, 5) as $r) {
+                $lines[] = sprintf('- %s: score %.1f, impact %s', $r['category'], $r['score'], $r['impact']);
+            }
+        } else {
+            $lines[] = '';
+            $lines[] = 'No open risks are recorded.';
+        }
+
+        $knowledge = $summary['organizationalKnowledge'] ?? [];
+        if ($knowledge !== []) {
+            $lines[] = '';
+            $lines[] = 'Organizational knowledge by domain (highest confidence first):';
+            foreach (array_slice($knowledge, 0, 5) as $k) {
+                $lines[] = sprintf('- %s: confidence %.2f, %d pattern(s)', $k['domain'], $k['confidence'], $k['patternCount']);
+            }
+        }
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * GET /analytics/{tenantId}/executive-summary/graph-briefing
+     *
+     * A second executive narrative, deliberately separate from
+     * executiveNarrative() above: that one grounds on statistics() — the
+     * loop-table aggregates this controller computes for itself.  This one
+     * is Phase 5's GraphRAG version — retrieval is
+     * GraphQueryPort::summary() (the metric strip) and overview() (the
+     * organization's own branches, depth 1, resolved through the
+     * interface, never GraphProjection directly), and generation is
+     * AiGateway::completeWithRag() grounded only in what those two
+     * returned. A tenant whose graph has no branches at all beyond the
+     * bare Organization root (a brand-new tenant with no imports yet) is
+     * `no_evidence` — there is nothing yet to brief on.
+     */
+    public function executiveGraphBriefing(Request $request, GraphQueryPort $graph, \App\Domain\Ai\AiGateway $ai): JsonResponse
+    {
+        $tenant = $this->tenantId($request);
+
+        try {
+            $summary = $graph->summary($tenant);
+            $overview = $graph->overview($tenant, 1, ['signals', 'cases', 'recommendations', 'decisions', 'capabilities']);
+        } catch (\Throwable $e) {
+            return response()->json(['error' => 'graph_unavailable', 'message' => $e->getMessage()], 503);
+        }
+
+        if (count($overview['nodes'] ?? []) <= 1) {
+            return response()->json([
+                'summary' => $summary,
+                'narrative' => null,
+                'narrativeStatus' => 'no_evidence',
+            ]);
+        }
+
+        $result = $this->narrateFromDocuments(
+            $request,
+            $ai,
+            $tenant,
+            self::EXECUTIVE_GRAPH_BRIEFING_SERVICE,
+            'You are briefing a leadership team on their organization\'s intelligence graph. Use only the '
+                .'metrics and branches given in the retrieved context — never invent a number, risk, or '
+                .'recommendation not present in it.',
+            'Give an executive briefing on this organization\'s current state, based on its intelligence graph.',
+            $this->organizationBriefingDocuments($summary, $overview),
+        );
+
+        return response()->json([
+            'summary' => $summary,
+            'nodeCount' => $overview['nodeCount'] ?? count($overview['nodes'] ?? []),
+            'truncated' => $overview['truncated'] ?? [],
+        ] + $result);
     }
 
     /**

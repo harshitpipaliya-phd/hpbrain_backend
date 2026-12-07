@@ -10,6 +10,7 @@ use App\Domain\Ai\GroundedClaims;
 use App\Domain\Ai\PromptTemplates;
 use App\Domain\Authorization\Permission;
 use App\Domain\Authorization\Role;
+use App\Domain\Graph\Sync\GraphOutbox;
 use App\Domain\Learning\MemoryGrounding;
 use App\Domain\Recommendation\EsoBindingRule;
 use App\Domain\Undetermined\VerbResult;
@@ -55,6 +56,7 @@ final class RecommendVerb
         private readonly MemoryGrounding $memory,
         private readonly AiGateway $ai,
         private readonly PromptTemplates $prompts,
+        private readonly GraphOutbox $outbox,
     ) {
     }
 
@@ -261,6 +263,31 @@ final class RecommendVerb
         ];
 
         DB::table('hpbrain_recommendations')->insert($row);
+
+        // Phase 1 KG/CG: this is the live AI pipeline's write path for
+        // hpbrain_recommendations, bypassing RecommendationRepository, so
+        // the graph fact is enqueued here. 'led_to' from Signal is free —
+        // $signalId is this method's own parameter. The Case side is a
+        // best-effort lookup through the same hpbrain_case_signals junction
+        // GraphProjection::recommendationsLinkedTo() reads on the way back;
+        // a signal with no case yet (not every signal has one) simply gets
+        // no Case-side edge, which is the honest answer, not a gap to force.
+        $this->outbox->node($tenantId, 'Recommendation', $row['id'], [
+            'title'    => $row['title'],
+            'category' => $row['category'],
+            'priority' => $row['priority'],
+            'status'   => $row['status'],
+        ]);
+        $this->outbox->relationship($tenantId, 'led_to', 'Signal', $signalId, 'Recommendation', $row['id']);
+
+        $caseId = DB::table('hpbrain_case_signals')
+            ->where('tenant_id', $tenantId)
+            ->where('signal_id', $signalId)
+            ->value('case_id');
+
+        if ($caseId !== null) {
+            $this->outbox->relationship($tenantId, 'led_to', 'Case', (string) $caseId, 'Recommendation', $row['id']);
+        }
 
         return [
             'id'           => $row['id'],

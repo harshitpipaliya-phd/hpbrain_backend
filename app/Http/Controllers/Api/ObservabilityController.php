@@ -8,6 +8,8 @@ use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Laudis\Neo4j\Authentication\Authenticate;
+use Laudis\Neo4j\ClientBuilder;
 use Throwable;
 
 final class ObservabilityController extends Controller
@@ -16,7 +18,12 @@ final class ObservabilityController extends Controller
     {
         $db = $this->databaseCheck();
         $events = $this->eventsCheck();
-        $ok = $db['status'] === 'healthy' && $events['status'] === 'healthy';
+        $neo4j = $this->neo4jCheck();
+
+        // 'not_configured' is ADR-008's deliberate, expected v1 default and
+        // never fails overall health on its own — only a Neo4j that claims to
+        // be configured and genuinely cannot be reached does.
+        $ok = $db['status'] === 'healthy' && $events['status'] === 'healthy' && $neo4j['status'] !== 'unhealthy';
 
         return response()->json([
             'status' => $ok ? 'healthy' : 'unhealthy',
@@ -24,10 +31,7 @@ final class ObservabilityController extends Controller
                 'database' => $db,
                 'events'   => $events,
                 'system'   => $this->systemCheck(),
-                // ADR-008: Neo4j is deferred out of v1. Reported explicitly as
-                // 'not_configured' rather than omitted, so an operator can tell
-                // "deliberately absent" from "silently broken".
-                'neo4j'    => ['status' => 'not_configured', 'details' => ['reason' => 'deferred by ADR-008']],
+                'neo4j'    => $neo4j,
             ],
             'timestamp' => now()->toIso8601String(),
         ]);
@@ -39,7 +43,7 @@ final class ObservabilityController extends Controller
 
     public function neo4j(): JsonResponse
     {
-        return response()->json(['status' => 'not_configured', 'details' => ['reason' => 'deferred by ADR-008']]);
+        return response()->json($this->neo4jCheck());
     }
 
     public function systemMetrics(): JsonResponse
@@ -80,6 +84,88 @@ final class ObservabilityController extends Controller
             ]];
         } catch (Throwable $e) {
             return ['status' => 'unhealthy', 'details' => ['error' => $e->getMessage()]];
+        }
+    }
+
+    /**
+     * A real connectivity probe, not a hardcoded string — this installation
+     * genuinely has NEO4J_URI provisioned (confirmed 2026-12-05), so the
+     * previous "always not_configured, deferred by ADR-008" response was
+     * actively false here. 'not_configured' is still returned, honestly,
+     * whenever graph.neo4j.uri really is empty; a 'healthy'/'unhealthy'
+     * verdict is only ever reported once a URI is actually there to check.
+     */
+    private function neo4jCheck(): array
+    {
+        $driver = (string) config('graph.driver', 'mysql');
+        $writesEnabled = (bool) config('graph.sync.writes_enabled', false);
+        $uri = (string) config('graph.neo4j.uri', '');
+        $sync = $this->graphSyncBacklog();
+
+        if ($uri === '') {
+            return [
+                'status'  => 'not_configured',
+                'details' => [
+                    'reason'        => 'graph.neo4j.uri is not set',
+                    'driver'        => $driver,
+                    'writesEnabled' => $writesEnabled,
+                    'sync'          => $sync,
+                ],
+            ];
+        }
+
+        $start = microtime(true);
+
+        try {
+            $client = ClientBuilder::create()
+                ->withDriver('neo4j', $uri, Authenticate::basic(
+                    (string) config('graph.neo4j.username', ''),
+                    (string) config('graph.neo4j.password', ''),
+                ))
+                ->build();
+
+            $client->run('RETURN 1');
+
+            return [
+                'status'  => 'healthy',
+                'details' => [
+                    'responseTime'   => (int) ((microtime(true) - $start) * 1000),
+                    'driver'         => $driver,
+                    'activeReadPath' => $driver === 'neo4j' ? 'neo4j' : 'mysql (GraphProjection)',
+                    'writesEnabled'  => $writesEnabled,
+                    'sync'           => $sync,
+                ],
+            ];
+        } catch (Throwable $e) {
+            return [
+                'status'  => 'unhealthy',
+                'details' => [
+                    'error'         => $e->getMessage(),
+                    'driver'        => $driver,
+                    'writesEnabled' => $writesEnabled,
+                    'sync'          => $sync,
+                ],
+            ];
+        }
+    }
+
+    /** Backlog visibility for the SQL-to-Neo4j outbox, independent of whether Neo4j itself answers right now. */
+    private function graphSyncBacklog(): array
+    {
+        try {
+            $counts = DB::table('hpbrain_kg_graph_outbox')
+                ->selectRaw('status, count(*) as c')
+                ->groupBy('status')
+                ->pluck('c', 'status');
+
+            return [
+                'pending' => (int) ($counts['PENDING'] ?? 0),
+                'sending' => (int) ($counts['SENDING'] ?? 0),
+                'sent'    => (int) ($counts['SENT'] ?? 0),
+                'failed'  => (int) ($counts['FAILED'] ?? 0),
+            ];
+        } catch (Throwable $e) {
+            return ['error' => 'hpbrain_kg_graph_outbox unavailable: '.$e->getMessage()];
         }
     }
 

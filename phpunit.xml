@@ -13,6 +13,18 @@
     pin the suite to an in-memory SQLite instance so no test can read or write
     the shared server, whatever it does.
 
+    NEO4J_* gets the SAME treatment, for the SAME reason, learned the hard
+    way: this project's .env also provisions a real NEO4J_URI (dev.triz.co.in),
+    and nothing here used to blank it. A test that sets graph.driver=neo4j and
+    graph.sync.writes_enabled=true — e.g. to exercise GraphDrain's stale-claim
+    recovery — was reaching that real, shared Neo4j instance and writing a
+    genuine node into it. Blanking NEO4J_URI here makes that fail closed
+    (GraphUnavailableException, the same "environment is unreachable" path a
+    real outage takes) instead of silently succeeding against production-
+    adjacent infrastructure. A test that specifically wants to assert the
+    "unreachable" behaviour sets its own throwaway bolt:// URI in-test; none
+    should ever need the real one.
+
     APP_ENV=testing also matters on its own: AuthenticateJwt honours a
     `Bearer dev-bypass` backdoor under local/development that mints an ADMIN
     identity. Running the suite as `testing` keeps that backdoor closed, so the
@@ -27,5 +39,8 @@
     <env name="QUEUE_CONNECTION" value="sync"/>
     <env name="AI_PROVIDER" value=""/>
     <env name="JWT_SECRET" value="testing-only-secret-not-a-real-key"/>
+    <env name="NEO4J_URI" value=""/>
+    <env name="NEO4J_USERNAME" value=""/>
+    <env name="NEO4J_PASSWORD" value=""/>
   </php>
 </phpunit>

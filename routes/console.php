@@ -118,3 +118,24 @@ Schedule::command('operations:warm')
     ->hourlyAt(40)
     ->withoutOverlapping()
     ->runInBackground();
+
+// Phase 1 KG/CG — the graph outbox's drain and reconcile, same --once /
+// withoutOverlapping / runInBackground shape as brain:process-events above.
+// SAFE TO RUN FROM TODAY: GraphDrain::drain() is a documented no-op unless
+// graph.driver=neo4j AND graph.sync.writes_enabled are both set
+// (config/graph.php), neither of which this installation's .env sets — so
+// until real Neo4j credentials are provisioned and that flag is flipped on
+// purpose, every tick of this logs "skipped (disabled)" and touches nothing.
+Schedule::command('graph:drain --once')
+    ->everyMinute()
+    ->withoutOverlapping()
+    ->runInBackground();
+
+// Reconcile's own backlog report runs even with Neo4j inactive (it is the
+// outbox's health check); its MySQL/Neo4j diff is itself gated the same way
+// drain is. Daily, not hourly — it is a full per-tenant, per-label scan, not
+// a bounded batch.
+Schedule::command('graph:reconcile')
+    ->dailyAt('03:30')
+    ->withoutOverlapping()
+    ->runInBackground();

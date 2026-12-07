@@ -6,6 +6,7 @@ namespace App\Domain\Signals;
 
 use App\Domain\Events\EventPublisher;
 use App\Domain\Events\LoopEvent;
+use App\Domain\Graph\Sync\GraphOutbox;
 use Illuminate\Support\Facades\DB;
 use Ramsey\Uuid\Uuid;
 
@@ -53,6 +54,7 @@ final class OperationalSignalWriter
     public function __construct(
         private readonly EventPublisher $events,
         private readonly SignalSubject $subject,
+        private readonly GraphOutbox $outbox,
     ) {
     }
 
@@ -147,6 +149,18 @@ final class OperationalSignalWriter
                     'created_date'   => now()->format('Y-m-d H:i:s'),
                 ]);
 
+                // Phase 1 KG/CG: this writer inserts hpbrain_signals directly
+                // rather than through SignalRepository (it is the dominant,
+                // rule-derived write path for Signal + Evidence — see class
+                // docblock), so the graph fact is enqueued here instead.
+                $this->outbox->node($tenantId, 'Signal', $signalId, [
+                    'source'         => $data['source'],
+                    'classification' => $data['classification'],
+                    'priority'       => $data['priority'],
+                    'severity'       => $data['severity'],
+                    'status'         => 'new',
+                ]);
+
                 foreach ($rows as $evidenceId => $content) {
                     $this->insertEvidence($tenantId, $signalId, (string) $evidenceId, $content);
                 }
@@ -233,6 +247,15 @@ final class OperationalSignalWriter
             'created_by'    => self::ACTOR,
             'created_date'  => now()->format('Y-m-d H:i:s'),
         ]);
+
+        // Phase 1 KG/CG: same reason as the signal insert above — this
+        // writer bypasses EvidenceRepository.
+        $this->outbox->node($tenantId, 'Evidence', $evidenceId, [
+            'source'        => $content['source'] ?? 'import',
+            'evidence_type' => 'observation',
+            'status'        => 'active',
+        ]);
+        $this->outbox->relationship($tenantId, 'supported_by', 'Signal', $signalId, 'Evidence', $evidenceId);
     }
 
     /**
