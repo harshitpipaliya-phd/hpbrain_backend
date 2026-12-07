@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Events;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use App\Domain\Universal\EntityResolver;
 use Illuminate\Support\Facades\DB;
 use Ramsey\Uuid\Uuid;
@@ -30,6 +31,10 @@ final class EventConsumer
     private const BATCH_SIZE = 50;
 
     private int $batchSize = self::BATCH_SIZE;
+
+    public function __construct(private readonly GraphOutbox $outbox)
+    {
+    }
 
     public function setBatchSize(int $size): void
     {
@@ -144,11 +149,18 @@ final class EventConsumer
                 ->count();
 
             if ($count >= 3) {
-                DB::table('hpbrain_signals')
+                $changed = DB::table('hpbrain_signals')
                     ->where('tenant_id', $tenantId)
                     ->where('id', $signalId)
                     ->where('status', 'new')
                     ->update(['status' => 'triaged']);
+
+                // Phase 1 KG/CG: this status change bypasses SignalRepository
+                // entirely (a raw query against the event-consumer's own
+                // tenant/status guard), so it must enqueue its own resync.
+                if ($changed > 0) {
+                    $this->outbox->node($tenantId, 'Signal', $signalId, ['status' => 'triaged']);
+                }
             }
         }
     }

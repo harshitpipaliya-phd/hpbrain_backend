@@ -255,6 +255,27 @@ trait BuildsBrainSchema
             $t->timestamp('updated_date')->nullable();
         });
 
+        // ---- Phase 1 KG/CG sync outbox (2026_12_04_100000) ------------------
+        Schema::create('hpbrain_kg_graph_outbox', function ($t) {
+            $t->string('id', 36)->primary();
+            $t->string('tenant_id', 36);
+            $t->string('kind', 20);
+            $t->string('label', 64)->nullable();
+            $t->string('entity_id', 36)->nullable();
+            $t->string('rel_type', 64)->nullable();
+            $t->string('from_label', 64)->nullable();
+            $t->string('from_id', 36)->nullable();
+            $t->string('to_label', 64)->nullable();
+            $t->string('to_id', 36)->nullable();
+            $t->text('properties')->nullable();
+            $t->string('idempotency_key', 32)->unique();
+            $t->string('status', 20)->default('PENDING');
+            $t->integer('attempts')->default(0);
+            $t->text('last_error')->nullable();
+            $t->timestamp('created_date')->nullable();
+            $t->timestamp('updated_date')->nullable();
+        });
+
         // ---- ESO library ----------------------------------------------------
         Schema::create('hpbrain_eso_definitions', function ($t) {
             $t->string('id', 36)->primary();

@@ -11,6 +11,7 @@ use Laudis\Neo4j\Databags\SummarizedResult;
 use Laudis\Neo4j\Types\CypherList;
 use Laudis\Neo4j\Types\CypherMap;
 use Laudis\Neo4j\Types\Node;
+use Laudis\Neo4j\Types\UnboundRelationship;
 use Mockery;
 use Mockery\MockInterface;
 use Tests\TestCase;
@@ -307,5 +308,75 @@ final class Neo4jGraphAdapterTest extends TestCase
 
         self::assertNull($result['root']);
         self::assertSame(0, $result['nodeCount']);
+    }
+
+    /* ══════════════════════════════════════════════════════════════ path ══ */
+
+    public function test_path_rejects_an_unknown_label_without_querying_the_client(): void
+    {
+        /** @var ClientInterface&MockInterface $client */
+        $client = Mockery::mock(ClientInterface::class);
+        $client->shouldNotReceive('run');
+
+        $adapter = new Neo4jGraphAdapter($client);
+        $result = $adapter->path('tenant-7', 'NotARealLabel', 'a', 'Signal', 'b');
+
+        self::assertFalse($result['found']);
+        self::assertSame('unknown_label', $result['error']);
+        self::assertSame('neo4j', $result['source']);
+    }
+
+    public function test_path_reports_not_found_honestly_when_no_route_exists(): void
+    {
+        /** @var ClientInterface&MockInterface $client */
+        $client = Mockery::mock(ClientInterface::class);
+        $client->shouldReceive('run')
+            ->once()
+            ->with(
+                Mockery::on(fn (string $cypher): bool => str_contains($cypher, 'shortestPath')),
+                Mockery::on(fn (array $params): bool => $params['fromId'] === 'sig-1' && $params['toId'] === 'cap-1'),
+            )
+            ->andReturn($this->summarizedResult([]));
+
+        $adapter = new Neo4jGraphAdapter($client);
+        $result = $adapter->path('tenant-7', 'Signal', 'sig-1', 'Capability', 'cap-1');
+
+        self::assertFalse($result['found']);
+        self::assertArrayNotHasKey('error', $result, 'not-found is a different signal from unsupported/unknown-label');
+        self::assertSame([], $result['nodes']);
+        self::assertSame('neo4j', $result['source']);
+    }
+
+    public function test_path_builds_nodes_and_edges_along_a_real_route(): void
+    {
+        $signal = $this->node(1, ['Signal'], ['id' => 'sig-1', 'tenantId' => 'tenant-7', 'title' => 'Attendance drop']);
+        $evidence = $this->node(2, ['Evidence'], ['id' => 'ev-1', 'tenantId' => 'tenant-7', 'title' => 'Three late check-ins']);
+        $case = $this->node(3, ['Case'], ['id' => 'case-1', 'tenantId' => 'tenant-7', 'title' => 'Attendance case']);
+
+        $rel1 = new UnboundRelationship(10, 'supported_by', new CypherMap([]), null);
+        $rel2 = new UnboundRelationship(11, 'opened_case', new CypherMap([]), null);
+
+        /** @var ClientInterface&MockInterface $client */
+        $client = Mockery::mock(ClientInterface::class);
+        $client->shouldReceive('run')
+            ->once()
+            ->with(Mockery::on(fn (string $cypher): bool => str_contains($cypher, 'shortestPath((a)-[*..4]-(b))')), Mockery::any())
+            ->andReturn($this->summarizedResult([
+                ['pathNodes' => new CypherList([$signal, $evidence, $case]), 'pathRels' => new CypherList([$rel1, $rel2])],
+            ]));
+
+        $adapter = new Neo4jGraphAdapter($client);
+        $result = $adapter->path('tenant-7', 'Signal', 'sig-1', 'Case', 'case-1');
+
+        self::assertTrue($result['found']);
+        self::assertSame(3, $result['nodeCount']);
+        self::assertSame(2, $result['edgeCount']);
+        self::assertSame(2, $result['hops']);
+        self::assertSame('neo4j', $result['source']);
+    }
+
+    public function test_source_reports_neo4j(): void
+    {
+        self::assertSame('neo4j', (new Neo4jGraphAdapter(Mockery::mock(ClientInterface::class)))->source());
     }
 }

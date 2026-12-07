@@ -2056,6 +2056,51 @@ final class GraphProjection implements GraphQueryPort
     }
 
     /**
+     * Phase 3 Centralized KG's path-finding requirement — deliberately NOT
+     * implemented as a relational approximation here.
+     *
+     * GraphController's own docblock already states the reasoning this
+     * method exists to honour: "a relational approximation of path-finding
+     * dressed as graph traversal would mislead callers about what this
+     * system can answer." Finding the shortest route between two arbitrary
+     * entities means searching an unbounded space of joins across however
+     * many of this tenant's ~15 graph-bearing tables sit between them — a
+     * real traversal engine answers that in one query; faking it here would
+     * mean either a slow, incomplete BFS over hand-picked join paths (silently
+     * wrong the moment a real connection exists through a table this method
+     * didn't think to join) or an honest refusal. This is the refusal.
+     *
+     * `found: false` with `supported: false` is a different signal from
+     * `found: false` meaning "searched and there genuinely is no path" —
+     * callers must not conflate the two, which is exactly why this shape
+     * carries both keys rather than only the first.
+     *
+     * @return array<string, mixed>
+     */
+    public function path(string $tenant, string $fromLabel, string $fromId, string $toLabel, string $toId, int $maxHops = 4): array
+    {
+        return [
+            'found'     => false,
+            'supported' => false,
+            'reason'    => 'Path-finding between arbitrary entities requires a real graph traversal engine. '
+                .'This installation\'s active graph.driver is "mysql" (GraphProjection); switch to "neo4j" '
+                .'(the GraphQueryPort seam ADR-008 describes) to enable it — see Neo4jGraphAdapter::path().',
+            'from'      => ['label' => $fromLabel, 'id' => $fromId],
+            'to'        => ['label' => $toLabel, 'id' => $toId],
+            'maxHops'   => $maxHops,
+            'nodes'     => [],
+            'edges'     => [],
+            'tenantId'  => $tenant,
+            'source'    => $this->source(),
+        ];
+    }
+
+    public function source(): string
+    {
+        return 'mysql';
+    }
+
+    /**
      * Which branches exist for this organization at all.
      *
      * The screen reads this to decide which filter chips to OFFER. A chip for a

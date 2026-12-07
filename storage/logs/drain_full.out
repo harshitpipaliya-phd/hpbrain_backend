@@ -1,0 +1,47 @@
+[32mgraph:drain: 752 sent, 0 failed, 748 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 308 sent, 1192 failed, 0 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+[32mgraph:drain: 750 sent, 0 failed, 750 requeued.[39m
+
+  [41;1m Illuminate\Database\QueryException [49;22m
+
+[39;1m  SQLSTATE[HY000] [2002] A socket operation was attempted to an unreachable host (Connection: mysql, SQL: update `hpbrain_kg_graph_outbox` set `status` = SENDING, `updated_date` = 2026-12-05 08:42:40 where `id` = 1efce41e-8956-40c8-b399-a2a577bca4d0 and `status` = PENDING)[39;22m
+
+  at [32mvendor\laravel\framework\src\Illuminate\Database\Connection.php[39m:[32m825[39m
+    821▕                     $this->getName(), $query, $this->prepareBindings($bindings), $e
+    822▕                 );
+    823▕             }
+    824▕ 
+  ➜ 825▕             throw new QueryException(
+    826▕                 $this->getName(), $query, $this->prepareBindings($bindings), $e
+    827▕             );
+    828▕         }
+    829▕     }
+
+  [33m1   [39m[39;1mvendor\laravel\framework\src\Illuminate\Database\Connectors\Connector.php[39;22m:[39;1m66[39;22m
+  [90m    PDOException::("SQLSTATE[HY000] [2002] A socket operation was attempted to an unreachable host")[39m
+
+  [33m2   [39m[39;1mvendor\laravel\framework\src\Illuminate\Database\Connectors\Connector.php[39;22m:[39;1m66[39;22m
+  [90m    PDO::__construct("mysql:host=202.47.117.220;port=3306;dbname=hp_erp_17112026", "dev_db", Object(SensitiveParameterValue))[39m
+
+DONE drain exit=1

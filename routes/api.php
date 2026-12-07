@@ -701,8 +701,24 @@ Route::prefix('v1')->group(function () {
         // so `read` like the other Graph Explorer endpoints above, not
         // `create` like graph/explain below.
         Route::get('graph/{tenantId}/trail', [GraphController::class, 'trail']);
+
+        // Phase 3 Centralized KG — shortest path between two named entities.
+        // Pure read via GraphQueryPort::path(), no AiGateway call, so `read`
+        // like every other Graph Explorer endpoint above. Only genuinely
+        // answers anything once graph.driver=neo4j; see GraphProjection's
+        // and Neo4jGraphAdapter's own path() docblocks for why the MySQL
+        // side is an honest "not supported" rather than a faked route.
+        Route::get('graph/{tenantId}/path', [GraphController::class, 'path']);
+
         Route::get('graph/{tenantId}/entity/{label}/{id}/related', [GraphController::class, 'related']);
         Route::get('graph/{tenantId}/entity/{label}/{id}', [GraphController::class, 'entity']);
+
+        // Phase 1 KG/CG — Context Graph: identity + recent activity + graph
+        // relationships + historical outcomes for one Person or
+        // Organization. Pure reads (GraphQueryPort + direct hpbrain_* reads,
+        // no AiGateway call), so `read` like the Graph Explorer endpoints
+        // above, not `create`.
+        Route::get('context-graph/{tenantId}/{subjectType}/{subjectId}', [\App\Http\Controllers\Api\ContextGraphController::class, 'show']);
 
         // Graph RAG: one entity's facts/connections, narrated. Calls AiGateway
         // and is billed, so `create`, not the group's `read` — same rule

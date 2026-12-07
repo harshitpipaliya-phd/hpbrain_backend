@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Domain\Cases\CaseSignalLinker;
+use App\Domain\Graph\Sync\GraphOutbox;
 use App\Domain\Universal\EntityResolver;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -81,7 +82,7 @@ final class OpenCasesForSignals extends Command
 
     protected $description = 'Open an investigation case for each rule-derived signal that has evidence and no case';
 
-    public function handle(EntityResolver $resolver, CaseSignalLinker $linker): int
+    public function handle(EntityResolver $resolver, CaseSignalLinker $linker, GraphOutbox $outbox): int
     {
         $only = $this->option('tenant');
         $limit = (int) $this->option('limit');
@@ -130,7 +131,7 @@ final class OpenCasesForSignals extends Command
                         continue;
                     }
 
-                    $caseId = $this->open($linker, $tenantId, $signal, $title);
+                    $caseId = $this->open($linker, $outbox, $tenantId, $signal, $title);
                     $opened++;
                     $this->line("  + {$caseId} → {$signal->id}  {$title}");
                 }
@@ -356,13 +357,18 @@ final class OpenCasesForSignals extends Command
      * was never written at all. A signal-less case would qualify again on the
      * next run and quietly accumulate duplicates for the same signal.
      */
-    private function open(CaseSignalLinker $linker, string $tenantId, object $signal, string $title): string
+    private function open(CaseSignalLinker $linker, GraphOutbox $outbox, string $tenantId, object $signal, string $title): string
     {
         $caseId = Uuid::uuid4()->toString();
         $now = now()->format('Y-m-d H:i:s');
 
-        DB::transaction(function () use ($linker, $caseId, $tenantId, $signal, $title, $now): void {
+        DB::transaction(function () use ($linker, $outbox, $caseId, $tenantId, $signal, $title, $now): void {
             $this->insertCase($caseId, $tenantId, $signal, $title, $now);
+
+            // Phase 1 KG/CG: this command writes hpbrain_cases directly
+            // rather than through CaseRepository, so the node is enqueued
+            // here. linkPrimary() enqueues the 'opened_case' edge itself.
+            $outbox->node($tenantId, 'Case', $caseId, ['title' => $title, 'status' => 'open']);
 
             $linker->linkPrimary($tenantId, $caseId, (string) $signal->id, self::ACTOR);
         });

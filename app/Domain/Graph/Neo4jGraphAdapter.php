@@ -10,7 +10,6 @@ use Laudis\Neo4j\ClientBuilder;
 use Laudis\Neo4j\Contracts\ClientInterface;
 use Laudis\Neo4j\Types\CypherMap;
 use Laudis\Neo4j\Types\Node;
-use RuntimeException;
 
 /**
  * THE SELECTABLE-BUT-NOT-DEFAULT SECOND IMPLEMENTATION OF GraphQueryPort.
@@ -430,6 +429,107 @@ final class Neo4jGraphAdapter implements GraphQueryPort
         ];
     }
 
+    /* ═════════════════════════════════════════════════════════════ path ══ */
+
+    /**
+     * Real shortest-path traversal — the one GraphQueryPort method that only
+     * means anything with an actual graph engine behind it, which is why
+     * GraphProjection's version of this is an honest stub instead of a fake
+     * relational walk (see that class's docblock on this method).
+     *
+     * $maxHops is clamped and INTERPOLATED into the Cypher string, never
+     * bound as a parameter — same reason labels and relationship types are
+     * interpolated after validation elsewhere in this class: Cypher's
+     * variable-length pattern length (`*..N`) is syntax, not a value a
+     * parameter can carry.
+     */
+    public function path(string $tenant, string $fromLabel, string $fromId, string $toLabel, string $toId, int $maxHops = 4): array
+    {
+        if (! GraphVocabulary::isKnownLabel($fromLabel) || ! GraphVocabulary::isKnownLabel($toLabel)) {
+            return [
+                'found'    => false,
+                'error'    => 'unknown_label',
+                'supported' => array_keys(GraphVocabulary::LABEL_FAMILY),
+                'source'   => $this->source(),
+            ];
+        }
+
+        $hops = max(1, min(6, $maxHops));
+
+        $rows = $this->run(
+            'MATCH (a {tenantId: $tenant, id: $fromId}), (b {tenantId: $tenant, id: $toId}) '
+            .'WHERE $fromLabel IN labels(a) AND $toLabel IN labels(b) '
+            ."MATCH p = shortestPath((a)-[*..{$hops}]-(b)) "
+            .'WHERE all(n IN nodes(p) WHERE n.tenantId = $tenant) '
+            .'RETURN nodes(p) AS pathNodes, relationships(p) AS pathRels LIMIT 1',
+            ['tenant' => $tenant, 'fromId' => $fromId, 'toId' => $toId, 'fromLabel' => $fromLabel, 'toLabel' => $toLabel],
+        );
+
+        $notFound = [
+            'found'    => false,
+            'from'     => ['label' => $fromLabel, 'id' => $fromId],
+            'to'       => ['label' => $toLabel, 'id' => $toId],
+            'maxHops'  => $hops,
+            'nodes'    => [],
+            'edges'    => [],
+            'tenantId' => $tenant,
+            'source'   => $this->source(),
+        ];
+
+        if ($rows === []) {
+            return $notFound;
+        }
+
+        $nodeRows = $rows[0]->get('pathNodes')->toArray();
+        $relRows = $rows[0]->get('pathRels')->toArray();
+
+        $builder = new GraphBuilder(count($nodeRows) + 1);
+        $keys = [];
+
+        foreach ($nodeRows as $rawNode) {
+            $node = $this->asNode($rawNode);
+            $labels = $this->nodeLabels($rawNode);
+            $label = $labels[0] ?? null;
+
+            // A node along the path carrying a label this installation has
+            // not declared is foreign data sharing the same Neo4j instance
+            // (this project's own audit found exactly this) — excluded
+            // rather than presented as an entity this system can describe.
+            $keys[] = ($label === null || ! GraphVocabulary::isKnownLabel($label))
+                ? null
+                : $builder->node($label, (string) $this->property($node, 'id', ''), $this->title($node, $label), null, $this->displayProperties($node));
+        }
+
+        if (in_array(null, $keys, true)) {
+            return $notFound;
+        }
+
+        foreach ($relRows as $i => $rel) {
+            $type = $rel->getType();
+
+            if (! array_key_exists($type, GraphVocabulary::RELATIONSHIPS)) {
+                continue;
+            }
+
+            $builder->edge($keys[$i], $keys[$i + 1], $type);
+        }
+
+        return $builder->result() + [
+            'found'    => true,
+            'from'     => ['label' => $fromLabel, 'id' => $fromId],
+            'to'       => ['label' => $toLabel, 'id' => $toId],
+            'hops'     => count($relRows),
+            'maxHops'  => $hops,
+            'tenantId' => $tenant,
+            'source'   => $this->source(),
+        ];
+    }
+
+    public function source(): string
+    {
+        return 'neo4j';
+    }
+
     /* ─────────────────────────────────────────────────────── the client ── */
 
     private function client(): ClientInterface
@@ -446,7 +546,11 @@ final class Neo4jGraphAdapter implements GraphQueryPort
             // never silently returns an empty graph. This installation has
             // no NEO4J_* configured, so this is the expected outcome unless
             // and until that changes (it is not changed by this file).
-            throw new RuntimeException(
+            // GraphUnavailableException, not a bare RuntimeException (which
+            // it still IS-A, so no existing catch site is affected): added so
+            // GraphDrain can tell "the graph is unreachable right now, retry
+            // the batch later" apart from a genuine programming error.
+            throw new GraphUnavailableException(
                 'Neo4jGraphAdapter has no graph.neo4j.uri configured. It is selectable '
                 .'via graph.driver=neo4j but not provisioned in this installation '
                 .'(see config/graph.php) — this adapter exists and is unit-testable '

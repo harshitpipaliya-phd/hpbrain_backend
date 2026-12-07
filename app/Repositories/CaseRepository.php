@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repositories;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -15,6 +16,10 @@ use Illuminate\Support\Facades\DB;
  */
 final class CaseRepository extends BaseRepository
 {
+    public function __construct(private readonly GraphOutbox $outbox)
+    {
+    }
+
     protected function table(): string
     {
         return 'hpbrain_cases';
@@ -47,12 +52,28 @@ final class CaseRepository extends BaseRepository
         // on an INSERT and would silently no-op on some drivers.
         DB::table($this->table())->insert($row);
 
+        // Phase 1 KG/CG: node only. Both existing callers (CaseController,
+        // OpenCasesForSignals) insert with signal_id deliberately null and
+        // record it afterwards through CaseSignalLinker::linkPrimary() — the
+        // 'opened_case' edge is enqueued there, the single writer for that
+        // fact on both the column and the junction row.
+        $this->outbox->node((string) $row['tenant_id'], 'Case', (string) $row['id'], [
+            'title'  => $row['title'] ?? null,
+            'status' => $row['status'] ?? null,
+        ]);
+
         return $row;
     }
 
     public function updateFields(string $tenantId, string $id, array $fields): ?array
     {
         $this->scoped($tenantId)->where('id', $id)->update($fields);
+
+        // Phase 1 KG/CG: keep the synced node's status current rather than
+        // frozen at creation time (same pattern DecisionRepository uses).
+        if (array_key_exists('status', $fields)) {
+            $this->outbox->node($tenantId, 'Case', $id, ['status' => $fields['status']]);
+        }
 
         return $this->findById($tenantId, $id);
     }

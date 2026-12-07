@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repositories;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -15,6 +16,10 @@ use Illuminate\Support\Facades\DB;
  */
 final class DecisionRepository extends BaseRepository
 {
+    public function __construct(private readonly GraphOutbox $outbox)
+    {
+    }
+
     protected function table(): string
     {
         return 'hpbrain_decisions';
@@ -53,12 +58,39 @@ final class DecisionRepository extends BaseRepository
         // on an INSERT and would silently no-op on some drivers.
         DB::table($this->table())->insert($row);
 
+        // Phase 1 KG/CG: node plus the 'decided_by' edge GraphVocabulary
+        // declares for hpbrain_decisions.recommendation_id — present on
+        // every real caller (DecisionController::store() requires it).
+        $this->outbox->node((string) $row['tenant_id'], 'Decision', (string) $row['id'], [
+            'status'        => $row['status'] ?? null,
+            'executor_type' => $row['executor_type'] ?? null,
+        ]);
+
+        if (! empty($row['recommendation_id'])) {
+            $this->outbox->relationship(
+                (string) $row['tenant_id'],
+                'decided_by',
+                'Recommendation',
+                (string) $row['recommendation_id'],
+                'Decision',
+                (string) $row['id'],
+            );
+        }
+
         return $row;
     }
 
     public function updateFields(string $tenantId, string $id, array $fields): ?array
     {
         $this->scoped($tenantId)->where('id', $id)->update($fields);
+
+        // Phase 1 KG/CG: keep the synced node's status current rather than
+        // frozen at creation time. NOTE: DecisionController::approve()/
+        // reject() update hpbrain_decisions directly, not through this
+        // method — they enqueue their own re-sync for the same reason.
+        if (array_key_exists('status', $fields)) {
+            $this->outbox->node($tenantId, 'Decision', $id, ['status' => $fields['status']]);
+        }
 
         return $this->findById($tenantId, $id);
     }

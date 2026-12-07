@@ -6,7 +6,7 @@ namespace App\Http\Controllers\Concerns;
 
 use App\Domain\Ai\AiGateway;
 use App\Domain\Ai\AiRequest;
-use App\Domain\Graph\GraphBuilder;
+use App\Domain\Graph\GraphRagDocuments;
 use Illuminate\Http\Request;
 use Throwable;
 
@@ -48,69 +48,11 @@ trait BuildsGraphRagNarrative
      */
     protected function reasoningTrailDocuments(array $trail): array
     {
-        $nodesByKey = [];
-
-        foreach ($trail['nodes'] ?? [] as $node) {
-            $nodesByKey[$node['key']] = $node;
-        }
-
-        $edgesByPair = [];
-
-        foreach ($trail['edges'] ?? [] as $edge) {
-            $edgesByPair[$edge['from'].'|'.$edge['to']] = $edge;
-            $edgesByPair[$edge['to'].'|'.$edge['from']] = $edge;
-        }
-
-        $documents = [];
-        $previousKey = null;
-
-        foreach ($trail['trail'] ?? [] as $step) {
-            $key = GraphBuilder::key((string) $step['label'], (string) $step['id']);
-            $node = $nodesByKey[$key] ?? null;
-
-            if ($node === null) {
-                $previousKey = $key;
-
-                continue;
-            }
-
-            $lines = [sprintf('Step %d: %s "%s"', $step['step'], $node['label'], $node['title'] ?? $node['id'])];
-
-            if (! empty($node['subtitle'])) {
-                $lines[] = (string) $node['subtitle'];
-            }
-
-            foreach ((array) ($node['properties'] ?? []) as $propKey => $propValue) {
-                if ($propValue === null || $propValue === '') {
-                    continue;
-                }
-
-                $lines[] = sprintf('%s=%s', $propKey, is_scalar($propValue) ? (string) $propValue : (string) json_encode($propValue));
-            }
-
-            if ($previousKey !== null) {
-                $edge = $edgesByPair[$previousKey.'|'.$key] ?? null;
-
-                if ($edge !== null) {
-                    $lines[] = sprintf('Reached via "%s" (%s)', $edge['label'], $edge['provenance']);
-
-                    if (! empty($edge['note'])) {
-                        $lines[] = 'Reasoning: '.$edge['note'];
-                    }
-                }
-            }
-
-            $documents[] = [
-                'id'      => (string) $node['id'],
-                'type'    => (string) $node['label'],
-                'content' => implode('; ', $lines),
-                'score'   => 1.0,
-            ];
-
-            $previousKey = $key;
-        }
-
-        return $documents;
+        // Moved to GraphRagDocuments::fromReasoningTrail() so
+        // GraphRagContextBuilder (not a controller, cannot use this trait)
+        // can call the same conversion. Byte-for-byte the same logic —
+        // this is a relocation, not a behavior change.
+        return GraphRagDocuments::fromReasoningTrail($trail);
     }
 
     /**
@@ -127,63 +69,9 @@ trait BuildsGraphRagNarrative
      */
     protected function entityContextDocuments(string $label, string $id, array $detail, array $expansion): array
     {
-        $lines = [sprintf('%s "%s"', $label, $detail['node']['title'] ?? $id)];
-
-        foreach ($detail['facts'] ?? [] as $fact) {
-            $lines[] = sprintf('%s: %s', $fact['label'], $fact['value']);
-        }
-
-        foreach ($detail['connections'] ?? [] as $connection) {
-            $lines[] = sprintf('%d %s (%s — %s)', $connection['count'], $connection['label'], $connection['relationship'], $connection['provenance']);
-        }
-
-        $documents = [[
-            'id'      => $id,
-            'type'    => $label,
-            'content' => implode('; ', $lines),
-            'score'   => 1.0,
-        ]];
-
-        $selfKey = GraphBuilder::key($label, $id);
-
-        foreach ($expansion['nodes'] ?? [] as $node) {
-            if ($node['key'] === $selfKey) {
-                continue;
-            }
-
-            $edge = null;
-
-            foreach ($expansion['edges'] ?? [] as $candidate) {
-                if ($candidate['from'] === $node['key'] || $candidate['to'] === $node['key']) {
-                    $edge = $candidate;
-
-                    break;
-                }
-            }
-
-            $neighbourLines = [sprintf('%s "%s"', $node['label'], $node['title'] ?? $node['id'])];
-
-            if (! empty($node['subtitle'])) {
-                $neighbourLines[] = (string) $node['subtitle'];
-            }
-
-            if ($edge !== null) {
-                $neighbourLines[] = sprintf('Connected via "%s" (%s)', $edge['label'], $edge['provenance']);
-
-                if (! empty($edge['note'])) {
-                    $neighbourLines[] = 'Note: '.$edge['note'];
-                }
-            }
-
-            $documents[] = [
-                'id'      => (string) $node['id'],
-                'type'    => (string) $node['label'],
-                'content' => implode('; ', $neighbourLines),
-                'score'   => 0.8,
-            ];
-        }
-
-        return $documents;
+        // Moved to GraphRagDocuments::fromEntityContext() — see
+        // reasoningTrailDocuments() above for why.
+        return GraphRagDocuments::fromEntityContext($label, $id, $detail, $expansion);
     }
 
     /**
@@ -199,52 +87,9 @@ trait BuildsGraphRagNarrative
      */
     protected function organizationBriefingDocuments(array $summary, array $overview): array
     {
-        $summaryLine = implode('; ', array_map(
-            static fn ($key, $value): string => sprintf('%s=%s', $key, is_scalar($value) ? (string) $value : (string) json_encode($value)),
-            array_keys($summary),
-            $summary,
-        ));
-
-        $documents = [[
-            'id'      => 'organization-summary',
-            'type'    => 'OrganizationSummary',
-            'content' => 'Organization metrics: '.$summaryLine,
-            'score'   => 1.0,
-        ]];
-
-        foreach ($overview['nodes'] ?? [] as $node) {
-            if (($node['label'] ?? null) === 'Organization') {
-                continue;
-            }
-
-            $lines = [sprintf('%s "%s"', $node['label'], $node['title'] ?? $node['id'])];
-
-            if (! empty($node['subtitle'])) {
-                $lines[] = (string) $node['subtitle'];
-            }
-
-            if (($node['count'] ?? null) !== null) {
-                $lines[] = 'count='.$node['count'];
-            }
-
-            $documents[] = [
-                'id'      => (string) ($node['id'] ?? $node['key']),
-                'type'    => (string) ($node['label'] ?? 'Node'),
-                'content' => implode('; ', $lines),
-                'score'   => 0.7,
-            ];
-        }
-
-        foreach ($overview['truncated'] ?? [] as $truncation) {
-            $documents[] = [
-                'id'      => 'truncated-'.$truncation['kind'],
-                'type'    => 'Truncated',
-                'content' => $truncation['reason'],
-                'score'   => 0.5,
-            ];
-        }
-
-        return $documents;
+        // Moved to GraphRagDocuments::fromOrganizationBriefing() — see
+        // reasoningTrailDocuments() above for why.
+        return GraphRagDocuments::fromOrganizationBriefing($summary, $overview);
     }
 
     /**

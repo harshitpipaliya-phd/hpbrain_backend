@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repositories;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -15,6 +16,10 @@ use Illuminate\Support\Facades\DB;
  */
 final class SignalRepository extends BaseRepository
 {
+    public function __construct(private readonly GraphOutbox $outbox)
+    {
+    }
+
     protected function table(): string
     {
         return 'hpbrain_signals';
@@ -115,12 +120,29 @@ final class SignalRepository extends BaseRepository
         // on an INSERT and would silently no-op on some drivers.
         DB::table($this->table())->insert($row);
 
+        // Phase 1 KG/CG: enqueue the SQL-to-Neo4j graph fact alongside the
+        // row it describes. Inert until graph.driver=neo4j and
+        // graph.sync.writes_enabled are both set — see GraphOutbox/GraphDrain.
+        $this->outbox->node((string) $row['tenant_id'], 'Signal', (string) $row['id'], [
+            'source'         => $row['source'] ?? null,
+            'classification' => $row['classification'] ?? null,
+            'priority'       => $row['priority'] ?? null,
+            'severity'       => $row['severity'] ?? null,
+            'status'         => $row['status'] ?? null,
+        ]);
+
         return $row;
     }
 
     public function updateFields(string $tenantId, string $id, array $fields): ?array
     {
         $this->scoped($tenantId)->where('id', $id)->update($fields);
+
+        // Phase 1 KG/CG: keep the synced node's status current rather than
+        // frozen at creation time (same pattern DecisionRepository uses).
+        if (array_key_exists('status', $fields)) {
+            $this->outbox->node($tenantId, 'Signal', $id, ['status' => $fields['status']]);
+        }
 
         return $this->findById($tenantId, $id);
     }

@@ -86,4 +86,29 @@ interface GraphQueryPort
      *         supported: [...]} for a label outside the intelligence family.
      */
     public function reasoningTrail(string $tenant, string $label, string $id): array;
+
+    /**
+     * Shortest path between two named entities — Phase 3 Centralized KG's
+     * path-finding requirement. $maxHops is a budget, not a promise: a
+     * caller asking for more hops than this implementation can traverse
+     * meaningfully gets `found: false`, never a partial or invented route.
+     * See GraphProjection::path() and Neo4jGraphAdapter::path() for why the
+     * two implementations answer this so differently — this is the one
+     * method where "no real traversal engine" is not just slower, it is
+     * genuinely unanswerable without faking a result, so the MySQL side says
+     * so honestly instead.
+     *
+     * @return array<string, mixed>  always carries `found` (bool) and
+     *         `source` (this implementation's source() value); a true
+     *         `found` also carries GraphBuilder-shaped {nodes, edges, ...}.
+     */
+    public function path(string $tenant, string $fromLabel, string $fromId, string $toLabel, string $toId, int $maxHops = 4): array;
+
+    /**
+     * Which store actually answered — 'mysql' (GraphProjection) or 'neo4j'
+     * (Neo4jGraphAdapter). Phase 3's own requirement: a Centralized KG result
+     * must never let a caller mistake one store's answer for the other's.
+     * GraphController merges this into every response it returns.
+     */
+    public function source(): string;
 }

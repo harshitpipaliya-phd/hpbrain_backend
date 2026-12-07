@@ -1,0 +1,36 @@
+
+  [41;1m Illuminate\Database\QueryException [49;22m
+
+[39;1m  SQLSTATE[HY000] [2002] A socket operation was attempted to an unreachable network (Connection: mysql, SQL: update `hpbrain_kg_graph_outbox` set `status` = SENDING, `updated_date` = 2026-12-05 08:48:56 where `id` = 0faaa8e7-e0ec-4db9-aca8-fa06208c90ec and `status` = PENDING)[39;22m
+
+  at [32mvendor\laravel\framework\src\Illuminate\Database\Connection.php[39m:[32m825[39m
+    821▕                     $this->getName(), $query, $this->prepareBindings($bindings), $e
+    822▕                 );
+    823▕             }
+    824▕ 
+  ➜ 825▕             throw new QueryException(
+    826▕                 $this->getName(), $query, $this->prepareBindings($bindings), $e
+    827▕             );
+    828▕         }
+    829▕     }
+
+  [33m1   [39m[39;1mvendor\laravel\framework\src\Illuminate\Database\Connectors\Connector.php[39;22m:[39;1m66[39;22m
+  [90m    PDOException::("SQLSTATE[HY000] [2002] A socket operation was attempted to an unreachable network")[39m
+
+  [33m2   [39m[39;1mvendor\laravel\framework\src\Illuminate\Database\Connectors\Connector.php[39;22m:[39;1m66[39;22m
+  [90m    PDO::__construct("mysql:host=202.47.117.220;port=3306;dbname=hp_erp_17112026", "dev_db", Object(SensitiveParameterValue))[39m
+
+PHP Fatal error:  Uncaught ErrorException: fwrite(): Send of 3 bytes failed with errno=10054 An existing connection was forcibly closed by the remote host in C:\hpbrain_backend\vendor\stefanak-michal\bolt\src\connection\StreamSocket.php:78
+Stack trace:
+#0 C:\hpbrain_backend\vendor\laravel\framework\src\Illuminate\Foundation\Bootstrap\HandleExceptions.php(258): Illuminate\Foundation\Bootstrap\HandleExceptions->handleError(8, 'fwrite(): Send ...', 'C:\\hpbrain_back...', 78)
+#1 [internal function]: Illuminate\Foundation\Bootstrap\HandleExceptions->Illuminate\Foundation\Bootstrap\{closure}(8, 'fwrite(): Send ...', 'C:\\hpbrain_back...', 78)
+#2 C:\hpbrain_backend\vendor\stefanak-michal\bolt\src\connection\StreamSocket.php(78): fwrite(Resource id #758, '\x00\x01\xB0')
+#3 C:\hpbrain_backend\vendor\stefanak-michal\bolt\src\protocol\AProtocol.php(71): Bolt\connection\StreamSocket->write('\x00\x01\xB0')
+#4 C:\hpbrain_backend\vendor\stefanak-michal\bolt\src\protocol\v3\GoodbyeMessage.php(19): Bolt\protocol\AProtocol->write(Object(Generator))
+#5 C:\hpbrain_backend\vendor\laudis\neo4j-php-client\src\Bolt\Messages\BoltGoodbyeMessage.php(33): Bolt\protocol\V4_4->goodbye()
+#6 C:\hpbrain_backend\vendor\laudis\neo4j-php-client\src\Bolt\BoltConnection.php(433): Laudis\Neo4j\Bolt\Messages\BoltGoodbyeMessage->send()
+#7 C:\hpbrain_backend\vendor\laudis\neo4j-php-client\src\Bolt\BoltConnection.php(418): Laudis\Neo4j\Bolt\BoltConnection->close()
+#8 [internal function]: Laudis\Neo4j\Bolt\BoltConnection->__destruct()
+#9 {main}
+  thrown in C:\hpbrain_backend\vendor\stefanak-michal\bolt\src\connection\StreamSocket.php on line 78
+DONE drain exit=255

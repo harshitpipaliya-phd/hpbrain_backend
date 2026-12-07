@@ -6,6 +6,7 @@ namespace App\Domain\Ingestion;
 
 use App\Domain\Events\EventPublisher;
 use App\Domain\Events\LoopEvent;
+use App\Domain\Graph\Sync\GraphOutbox;
 use App\Domain\Ingestion;
 use App\Repositories\ImportJobRepository;
 use App\Repositories\ImportLogRepository;
@@ -58,6 +59,7 @@ final class IngestionService
         private readonly ImportJobRepository $jobs,
         private readonly ImportLogRepository $logs,
         private readonly EventPublisher $events,
+        private readonly GraphOutbox $outbox,
         private readonly ?DatasetAnalysisService $analysis = null,
     ) {
     }
@@ -216,6 +218,7 @@ final class IngestionService
             $signals = [];
             $evidence = [];
             $events = [];
+            $graphRows = [];
             $chunkFirstRow = $rowNumber + 1;
 
             // ---- build the chunk in memory; no queries yet ----------------
@@ -266,6 +269,7 @@ final class IngestionService
                 $signals[] = $built['signal'];
                 $events[] = $built['event'];
                 $created['signals'][] = $built['signalId'];
+                array_push($graphRows, ...$built['graphRows']);
 
                 if ($built['evidence'] !== null) {
                     $evidence[] = $built['evidence'];
@@ -279,9 +283,9 @@ final class IngestionService
                 continue;
             }
 
-            // ---- one transaction, three statements -----------------------
+            // ---- one transaction, four statements --------------------------
             try {
-                $written = DB::transaction(function () use ($signals, $evidence, $events): int {
+                $written = DB::transaction(function () use ($signals, $evidence, $events, $graphRows): int {
                     /*
                       insertOrIgnore, NOT insert — this is the idempotency.
 
@@ -305,6 +309,15 @@ final class IngestionService
                     }
 
                     DB::table('hpbrain_event_store')->insertOrIgnore($events);
+
+                    // Phase 1 KG/CG: same idempotency_key uniqueness does the
+                    // deduplication here that it does for $events above — a
+                    // retried chunk re-offers rows whose graph facts are
+                    // already enqueued, and insertOrIgnore() collapses them
+                    // onto the existing PENDING/SENT row instead of duplicating.
+                    if ($graphRows !== []) {
+                        DB::table('hpbrain_kg_graph_outbox')->insertOrIgnore($graphRows);
+                    }
 
                     return $inserted;
                 });
@@ -587,12 +600,44 @@ final class IngestionService
             'created_at'      => $now,
         ];
 
+        /*
+          Phase 1 KG/CG rows, built by hand for the same reason $event is:
+          one bulk insertOrIgnore() per chunk, not one GraphOutbox::node()
+          round trip per row. GraphOutbox::nodeRow()/relationshipRow() still
+          own the idempotency-key derivation and column shape — this only
+          supplies which facts this row represents, the same {source,
+          classification, priority, severity, status} / {source,
+          evidence_type, status} properties SignalRepository/EvidenceRepository
+          enqueue on their own inserts.
+        */
+        $graphRows = [
+            $this->outbox->nodeRow($batch->tenantId, 'Signal', $signalId, [
+                'source'         => $signal['source'],
+                'classification' => $signal['classification'],
+                'priority'       => $signal['priority'],
+                'severity'       => $signal['severity'],
+                'status'         => $signal['status'],
+            ]),
+        ];
+
+        if ($evidence !== null) {
+            $graphRows[] = $this->outbox->nodeRow($batch->tenantId, 'Evidence', $evidenceId, [
+                'source'        => $evidence['source'],
+                'evidence_type' => $evidence['evidence_type'],
+                'status'        => $evidence['status'],
+            ]);
+            $graphRows[] = $this->outbox->relationshipRow(
+                $batch->tenantId, 'supported_by', 'Signal', $signalId, 'Evidence', $evidenceId,
+            );
+        }
+
         return [
             'signalId'   => $signalId,
             'evidenceId' => $evidenceId,
             'signal'     => $signal,
             'evidence'   => $evidence,
             'event'      => $event,
+            'graphRows'  => $graphRows,
         ];
     }
 

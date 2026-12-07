@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\AiIntelligence\Recommendations;
 
 use App\Domain\AiIntelligence\Support\Platform;
+use App\Domain\Graph\Sync\GraphOutbox;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -26,6 +27,10 @@ use Illuminate\Support\Facades\Schema;
 final class RecommendationRepository
 {
     private const TABLE = 'hpbrain_recommendations';
+
+    public function __construct(private readonly GraphOutbox $outbox)
+    {
+    }
 
     public const DECISIONS = [
         'approve' => 'accepted',
@@ -180,6 +185,12 @@ final class RecommendationRepository
         if ($changed === 0) {
             return ['ok' => false, 'message' => 'This recommendation was decided by someone else a moment ago. Reload to see its status.'];
         }
+
+        // Phase 1 KG/CG: this UPDATE bypasses App\Repositories\RecommendationRepository
+        // entirely (same table, a different write path — see that class's own
+        // docblock), so it must enqueue its own resync or the synced node's
+        // status never reflects a decision made through this console.
+        $this->outbox->node($tenantId, 'Recommendation', $id, ['status' => $next]);
 
         return ['ok' => true, 'message' => 'Decision recorded.', 'status' => $next];
     }
