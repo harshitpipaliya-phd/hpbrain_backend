@@ -14,11 +14,11 @@ use Throwable;
 
 final class ObservabilityController extends Controller
 {
-    public function health(): JsonResponse
+    public function health(Request $request): JsonResponse
     {
         $db = $this->databaseCheck();
-        $events = $this->eventsCheck();
-        $neo4j = $this->neo4jCheck();
+        $events = $this->eventsCheck($request);
+        $neo4j = $this->neo4jCheck($request);
 
         // 'not_configured' is ADR-008's deliberate, expected v1 default and
         // never fails overall health on its own — only a Neo4j that claims to
@@ -38,12 +38,12 @@ final class ObservabilityController extends Controller
     }
 
     public function database(): JsonResponse { return response()->json($this->databaseCheck()); }
-    public function events(): JsonResponse   { return response()->json($this->eventsCheck()); }
+    public function events(Request $request): JsonResponse   { return response()->json($this->eventsCheck($request)); }
     public function system(): JsonResponse   { return response()->json($this->systemCheck()); }
 
-    public function neo4j(): JsonResponse
+    public function neo4j(Request $request): JsonResponse
     {
-        return response()->json($this->neo4jCheck());
+        return response()->json($this->neo4jCheck($request));
     }
 
     public function systemMetrics(): JsonResponse
@@ -75,12 +75,20 @@ final class ObservabilityController extends Controller
         }
     }
 
-    private function eventsCheck(): array
+    private function eventsCheck(Request $request): array
     {
         try {
+            $tenant = $this->tenantId($request);
+
+            // Scoped to the authenticated tenant: a global count would leak
+            // other organizations' event volume. The DLQ has no tenant column,
+            // so it is counted through its event's tenant.
             return ['status' => 'healthy', 'details' => [
-                'eventCount'  => DB::table('hpbrain_event_store')->count(),
-                'deadLetters' => DB::table('hpbrain_dead_letter_queue')->count(),
+                'eventCount'  => DB::table('hpbrain_event_store')->where('tenant_id', $tenant)->count(),
+                'deadLetters' => DB::table('hpbrain_dead_letter_queue as d')
+                    ->join('hpbrain_event_store as e', 'e.id', '=', 'd.event_id')
+                    ->where('e.tenant_id', $tenant)
+                    ->count(),
             ]];
         } catch (Throwable $e) {
             return ['status' => 'unhealthy', 'details' => ['error' => $e->getMessage()]];
@@ -95,12 +103,12 @@ final class ObservabilityController extends Controller
      * whenever graph.neo4j.uri really is empty; a 'healthy'/'unhealthy'
      * verdict is only ever reported once a URI is actually there to check.
      */
-    private function neo4jCheck(): array
+    private function neo4jCheck(Request $request): array
     {
         $driver = (string) config('graph.driver', 'mysql');
         $writesEnabled = (bool) config('graph.sync.writes_enabled', false);
         $uri = (string) config('graph.neo4j.uri', '');
-        $sync = $this->graphSyncBacklog();
+        $sync = $this->graphSyncBacklog($this->tenantId($request));
 
         if ($uri === '') {
             return [
@@ -150,10 +158,11 @@ final class ObservabilityController extends Controller
     }
 
     /** Backlog visibility for the SQL-to-Neo4j outbox, independent of whether Neo4j itself answers right now. */
-    private function graphSyncBacklog(): array
+    private function graphSyncBacklog(string $tenant): array
     {
         try {
             $counts = DB::table('hpbrain_kg_graph_outbox')
+                ->where('tenant_id', $tenant)
                 ->selectRaw('status, count(*) as c')
                 ->groupBy('status')
                 ->pluck('c', 'status');

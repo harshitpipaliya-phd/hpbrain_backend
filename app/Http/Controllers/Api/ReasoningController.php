@@ -12,6 +12,7 @@ use App\Repositories\EvidenceRepository;
 use App\Repositories\ReasoningStepRepository;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Ramsey\Uuid\Uuid;
 
 /**
@@ -46,10 +47,29 @@ final class ReasoningController extends Controller
 
         $tenant = $this->tenantId($request);
 
+        if (! DB::table('hpbrain_signals')->where('tenant_id', $tenant)->where('id', $data['signalId'])->exists()) {
+            return response()->json(['error' => 'signal_not_found'], 404);
+        }
+
+        if (! empty($data['caseId'])
+            && ! DB::table('hpbrain_cases')->where('tenant_id', $tenant)->where('id', $data['caseId'])->exists()) {
+            return response()->json(['error' => 'case_not_found'], 404);
+        }
+
         $evidence = array_values(array_filter(
             $this->evidence->list($tenant),
             fn ($e) => ($e['signal_id'] ?? null) === $data['signalId']
         ));
+
+        // Confidence is computed from evidence; with none there is nothing to
+        // compute, and a bare 0.30 base would be an assertion. Say so, write nothing.
+        if ($evidence === []) {
+            return response()->json([
+                'state'       => 'UNDETERMINED',
+                'gaps'        => ['no_grounding_evidence'],
+                'evidenceRefs' => [],
+            ], 422);
+        }
 
         $confidence = $this->reasoning->computeConfidence(array_map(fn ($e) => [
             'confidence'   => (float) ($e['confidence'] ?? 0),

@@ -242,9 +242,10 @@ final class TenantIsolationMatrixTest extends TestCase
     public function test_a_body_supplied_tenant_id_cannot_redirect_a_write(): void
     {
         // Routes without a {tenantId} segment take the tenant from the TOKEN.
-        // A tenantId in the body is accepted by validation and then ignored;
-        // if it were honoured, every such endpoint would be a cross-tenant
-        // write primitive.
+        // A tenantId in the body that differs from the token's is now refused
+        // outright (422 tenant_mismatch) instead of silently ignored; if it
+        // were honoured, every such endpoint would be a cross-tenant write
+        // primitive.
         $response = $this->postJson('/api/v1/evidence', [
             'tenantId'   => self::FOREIGN,
             'signalId'   => Uuid::uuid4()->toString(),
@@ -253,8 +254,8 @@ final class TenantIsolationMatrixTest extends TestCase
             'provenance' => ['source' => 'x', 'ts' => '2026-07-20T09:00:00Z', 'confidence' => 0.5],
         ], $this->auth('analyst'));
 
-        // It is refused because the SIGNAL is not in the caller's own tenant —
-        // the write was scoped to tenant-alpha regardless of what the body said.
-        $response->assertStatus(422)->assertJson(['error' => 'signal_not_found']);
+        // Refused before any write: the body names a tenant other than the
+        // caller's own.
+        $response->assertStatus(422)->assertJson(['error' => 'tenant_mismatch']);
     }
 }

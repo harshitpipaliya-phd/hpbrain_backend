@@ -41,6 +41,9 @@ use Illuminate\Support\Facades\DB;
  */
 final class MemoryGrounding
 {
+    /** Explicit marker for a learning that applies in every domain. NULL does not. */
+    public const CROSS_DOMAIN = '*';
+
     public function __construct(
         private readonly EventPublisher $events,
         private readonly RetrievalService $retrieval,
@@ -54,11 +57,9 @@ final class MemoryGrounding
      * recorded so the organization learns from it, and is never offered back as
      * a pattern to repeat (ADR-005).
      *
-     * The domain filter is `domain = ? OR domain IS NULL`, deliberately not a
-     * bare equality. A learning with no domain is CROSS-domain — it applies
-     * everywhere — so a bare equality would hide every general lesson the moment
-     * a caller named a domain, which is exactly when general lessons matter
-     * most.
+     * The domain filter is `domain = ? OR domain = '*'`. Only an EXPLICIT
+     * cross-domain marker applies everywhere; a NULL domain (unknown) used to
+     * ground every signal, letting any learning bleed into unrelated cases.
      *
      * @return array<int, array<string, mixed>>
      */
@@ -68,8 +69,14 @@ final class MemoryGrounding
             ->where('tenant_id', $tenantId)
             ->where('reusable', 1);
 
+        // A NULL domain means "unknown", not "everywhere": it grounds nothing.
+        // Only the explicit CROSS_DOMAIN marker applies to every signal. With
+        // no domain asked for, only cross-domain learnings qualify.
         if ($domain !== null && $domain !== '') {
-            $q->where(fn ($w) => $w->where('domain', $domain)->orWhereNull('domain'));
+            $q->where(fn ($w) => $w->whereRaw('LOWER(domain) = ?', [strtolower($domain)])
+                ->orWhere('domain', self::CROSS_DOMAIN));
+        } else {
+            $q->where('domain', self::CROSS_DOMAIN);
         }
 
         return $q->orderByDesc('confidence')->orderByDesc('created_date')

@@ -85,7 +85,10 @@ final class AiGateway
         ?string $templateId = null,
         ?string $entityType = null,
         ?string $entityId = null,
+        ?AiProvider $provider = null,
+        ?string $providerName = null,
     ): AiResponse {
+        $provider ??= $this->provider;
         $startedAt = microtime(true);
 
         $quotaResult = $this->quota->check($tenantId, $actorId, $service);
@@ -98,6 +101,7 @@ final class AiGateway
                 inputTokens: null,
                 outputTokens: null,
                 latencyMs: (int) round((microtime(true) - $startedAt) * 1000),
+                providerName: $providerName,
                 error: sprintf(
                     'Quota exceeded: %d/%d used this %s period.',
                     $quotaResult->used, $quotaResult->limit, $quotaResult->resetPeriod,
@@ -108,7 +112,7 @@ final class AiGateway
         }
 
         try {
-            $response = $this->provider->complete($request);
+            $response = $provider->complete($request);
         } catch (Throwable $e) {
             // Recorded first, re-thrown second. If this order were reversed a
             // provider outage would leave no trace at all — the one
@@ -120,6 +124,7 @@ final class AiGateway
                 inputTokens: null,
                 outputTokens: null,
                 latencyMs: (int) round((microtime(true) - $startedAt) * 1000),
+                providerName: $providerName,
                 error: mb_substr($e->getMessage(), 0, 1000),
             );
 
@@ -143,6 +148,7 @@ final class AiGateway
             inputTokens: $response->inputTokens,
             outputTokens: $response->outputTokens,
             latencyMs: $response->latencyMs ?? (int) round((microtime(true) - $startedAt) * 1000),
+            providerName: $providerName,
             error: null,
         );
 
@@ -175,7 +181,19 @@ final class AiGateway
         $documents = $ragOptions['documents'] ?? [];
 
         if ($documents === []) {
-            return $this->complete($request, $tenantId, $actorId, $service, null, null, null);
+            // Nothing was retrieved, so there is nothing to ground on. Calling
+            // the model anyway produces an ungrounded answer that looks
+            // grounded. Return a distinct no-context result instead (no
+            // provider call, so no execution row and no quota spend);
+            // callers detect it via finishReason === 'no_context'.
+            return new AiResponse(
+                content: json_encode(['answer' => null, 'no_context' => true]),
+                model: 'no-context',
+                inputTokens: 0,
+                outputTokens: 0,
+                latencyMs: 0,
+                finishReason: 'no_context',
+            );
         }
 
         $context = implode("\n", array_map(
@@ -205,12 +223,34 @@ final class AiGateway
     ): AiResponse {
         $chain = $fallbackChain !== [] ? $fallbackChain : \App\Services\AiProviderRegistry::getFallbackChain();
 
+        if ($chain === []) {
+            return $this->complete($request, $tenantId, $actorId, $service);
+        }
+
         $lastException = null;
 
         foreach ($chain as $providerName) {
+            $entry = \App\Services\AiProviderRegistry::get((string) $providerName);
+
+            if ($entry === null) {
+                $lastException = new \RuntimeException("AI provider '{$providerName}' is not registered.");
+
+                continue;
+            }
+
             try {
-                $provider = app(\App\Domain\Ai\AiProvider::class);
-                return $provider->complete($request);
+                $provider = app()->make($entry['class'], $entry['config']);
+
+                // complete() so each attempt is quota-checked and ledgered
+                // under the provider actually used.
+                return $this->complete(
+                    $request, $tenantId, $actorId, $service, null, null, null,
+                    $provider, (string) $providerName,
+                );
+            } catch (AiQuotaExceededException $e) {
+                // Quota is per tenant/service, not per provider: trying the
+                // next provider would just spend past the cap.
+                throw $e;
             } catch (Throwable $e) {
                 $lastException = $e;
             }
@@ -232,6 +272,7 @@ final class AiGateway
         ?int $outputTokens,
         int $latencyMs,
         ?string $error,
+        ?string $providerName = null,
     ): void {
         DB::table('hpbrain_ai_executions')->insert([
             'id'                 => Uuid::uuid4()->toString(),
@@ -239,7 +280,7 @@ final class AiGateway
             'user_id'            => $actorId,
             'service_name'       => $service,
             'prompt_template_id' => $templateId,
-            'provider'           => (string) config('brain.ai.provider', 'none'),
+            'provider'           => $providerName ?? (string) config('brain.ai.provider', 'none'),
             'model'              => $model,
             'status'             => $status,
             'input_tokens'       => $inputTokens,

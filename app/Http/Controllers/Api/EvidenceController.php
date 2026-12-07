@@ -91,6 +91,11 @@ final class EvidenceController extends Controller
 
         $tenant = $this->tenantId($request);
 
+        // A body tenantId is never trusted; if present it must match the token.
+        if ($data['tenantId'] !== $tenant) {
+            return response()->json(['error' => 'tenant_mismatch'], 422);
+        }
+
         // The foreign key on signal_id proves the signal EXISTS; it says
         // nothing about who owns it. Without this check, evidence could be
         // attached to another tenant's signal and would then surface in that

@@ -144,23 +144,33 @@ final class EventController extends Controller
     public function retryDlq(Request $request, string $id): JsonResponse
     {
         $tenant = $this->tenantId($request);
-        $row = $this->dlqForTenant($tenant)->select('d.*', 'e.type as event_type', 'e.payload')
-            ->where('d.id', $id)->first();
+        $row = $this->dlqForTenant($tenant)->select(
+            'd.*', 'e.type as event_type', 'e.payload',
+            'e.entity_type as event_entity_type', 'e.entity_id as event_entity_id',
+            'e.actor_id as event_actor_id', 'e.correlation_id as event_correlation_id',
+        )->where('d.id', $id)->first();
 
         if (! $row) {
             return response()->json(['error' => 'dlq_entry_not_found'], 404);
         }
 
-        return DB::transaction(function () use ($row, $tenant, $id) {
+        return DB::transaction(function () use ($request, $row, $tenant, $id) {
             $newId = Uuid::uuid4()->toString();
 
             DB::table('hpbrain_event_store')->insert([
                 'id'              => $newId,
                 'tenant_id'       => $tenant,
                 'type'            => $row->event_type,
+                // Carried over from the original: the consumer needs the
+                // entity to find its row and actor_id is NOT NULL.
+                'entity_type'     => $row->event_entity_type,
+                'entity_id'       => $row->event_entity_id,
+                'actor_id'        => $row->event_actor_id ?? $this->actorId($request),
                 'payload'         => $row->payload,
-                'correlation_id'  => $row->id,
-                'idempotency_key' => "dlq-retry-{$row->id}-{$newId}",
+                'correlation_id'  => $row->event_correlation_id ?? $row->event_id,
+                'causation_id'    => $row->event_id,
+                // idempotency_key is VARCHAR(36) UNIQUE; md5 keeps it 32 chars.
+                'idempotency_key' => md5("dlq-retry-{$row->id}-{$newId}"),
                 'status'          => 'pending',
                 'created_at'      => now()->format('Y-m-d H:i:s'),
             ]);

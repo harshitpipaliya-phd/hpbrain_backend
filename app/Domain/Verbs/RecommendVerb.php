@@ -51,6 +51,14 @@ final class RecommendVerb
      */
     private array $failureGaps = [];
 
+    /**
+     * Rows prepared by reason() and written only once the pipeline's
+     * sufficiency gate has passed. Nothing is persisted for an UNDETERMINED run.
+     *
+     * @var array<int, array{row: array<string, mixed>, signalId: string}>
+     */
+    private array $pending = [];
+
     public function __construct(
         private readonly VerbPipeline $pipeline,
         private readonly MemoryGrounding $memory,
@@ -78,6 +86,7 @@ final class RecommendVerb
     public function run(string $tenantId, string $signalId, string $actorId, string $role): VerbResult
     {
         $this->failureGaps = [];
+        $this->pending = [];
 
         $signal = DB::table('hpbrain_signals')
             ->where('tenant_id', $tenantId)->where('id', $signalId)->first();
@@ -89,9 +98,16 @@ final class RecommendVerb
             fn (array $grounding) => $this->reason($tenantId, $signalId, $actorId, $signal, $grounding),
         );
 
-        if ($result->isUndetermined() && $this->failureGaps !== []) {
-            return VerbResult::undetermined($this->failureGaps, $result->evidenceRefs);
+        if ($result->isUndetermined()) {
+            $this->pending = [];
+
+            return $this->failureGaps !== []
+                ? VerbResult::undetermined($this->failureGaps, $result->evidenceRefs)
+                : $result;
         }
+
+        // Sufficiency passed: only now do recommendations and graph facts land.
+        $this->commit($tenantId, $signalId);
 
         return $result;
     }
@@ -120,6 +136,13 @@ final class RecommendVerb
     /** @return array<int, array<string, mixed>> */
     private function ground(string $tenantId, string $signalId, string $actorId, ?object $signal): array
     {
+        // A signal that does not exist in this tenant has nothing to ground on.
+        // Returning [] makes the pipeline answer UNDETERMINED before any model
+        // call, memory read or write — no tenant-wide learnings fallback.
+        if ($signal === null) {
+            return [];
+        }
+
         $evidence = DB::table('hpbrain_evidence')
             ->where('tenant_id', $tenantId)->where('signal_id', $signalId)
             ->orderByDesc('confidence')->get()
@@ -203,7 +226,16 @@ final class RecommendVerb
                 continue;
             }
 
-            $written[] = $this->persist($tenantId, $actorId, $signalId, $claim, $category);
+            $esoId = isset($claim['esoId']) && $claim['esoId'] !== '' ? (string) $claim['esoId'] : null;
+
+            // A model-supplied ESO is a claim about our library, not a fact.
+            if ($esoId !== null && ! DB::table('hpbrain_eso_definitions')
+                ->where('tenant_id', $tenantId)->where('id', $esoId)->exists()) {
+                $gaps[] = 'eso_not_found';
+                continue;
+            }
+
+            $written[] = $this->prepare($tenantId, $actorId, $signalId, $claim, $category, $esoId);
         }
 
         if ($written === []) {
@@ -240,7 +272,7 @@ final class RecommendVerb
      * @param  array<string, mixed>  $claim
      * @return array<string, mixed>
      */
-    private function persist(string $tenantId, string $actorId, string $signalId, array $claim, string $category): array
+    private function prepare(string $tenantId, string $actorId, string $signalId, array $claim, string $category, ?string $esoId): array
     {
         // The reasoning step this recommendation hangs off. Nullable in the
         // schema, and a model-authored recommendation has no human reasoning
@@ -258,10 +290,40 @@ final class RecommendVerb
             'confidence'        => $this->clamp($claim['confidence'] ?? null),
             'dependencies'      => json_encode($claim['evidenceRefs']),
             'status'            => 'pending',
+            'eso_id'            => $esoId,
             'created_by'        => $actorId,
             'created_date'      => now()->format('Y-m-d H:i:s'),
         ];
 
+        $this->pending[] = ['row' => $row, 'signalId' => $signalId];
+
+        return [
+            'id'           => $row['id'],
+            'title'        => $row['title'],
+            'category'     => $row['category'],
+            'priority'     => $row['priority'],
+            'confidence'   => $row['confidence'],
+            'evidenceRefs' => $claim['evidenceRefs'],
+            'signalId'     => $signalId,
+            'esoId'        => $esoId,
+        ];
+    }
+
+    private function commit(string $tenantId, string $signalId): void
+    {
+        $pending = $this->pending;
+        $this->pending = [];
+
+        DB::transaction(function () use ($pending, $tenantId, $signalId): void {
+            foreach ($pending as $p) {
+                $this->writeRecommendation($tenantId, $signalId, $p['row']);
+            }
+        });
+    }
+
+    /** @param array<string, mixed> $row */
+    private function writeRecommendation(string $tenantId, string $signalId, array $row): void
+    {
         DB::table('hpbrain_recommendations')->insert($row);
 
         // Phase 1 KG/CG: this is the live AI pipeline's write path for
@@ -288,16 +350,6 @@ final class RecommendVerb
         if ($caseId !== null) {
             $this->outbox->relationship($tenantId, 'led_to', 'Case', (string) $caseId, 'Recommendation', $row['id']);
         }
-
-        return [
-            'id'           => $row['id'],
-            'title'        => $row['title'],
-            'category'     => $row['category'],
-            'priority'     => $row['priority'],
-            'confidence'   => $row['confidence'],
-            'evidenceRefs' => $claim['evidenceRefs'],
-            'signalId'     => $signalId,
-        ];
     }
 
     /** @param array<int, array<string, mixed>> $grounding */

@@ -985,6 +985,19 @@ final class EsoExecutionController extends Controller
             return response()->json(['error' => 'eso_execution_not_found'], 404);
         }
 
+        // Consistent with complete(): a terminal execution is the record of
+        // what was done. Rolling back a completed/failed run, or rolling back
+        // twice, would rewrite it.
+        $current = strtolower((string) ($existing['status'] ?? ''));
+
+        if (in_array($current, ['completed', 'failed', 'rolled_back'], true)) {
+            return response()->json([
+                'error' => 'execution_already_terminal',
+                'reason' => 'This execution is already '.$current.'. A terminal execution cannot be rolled back.',
+                'status' => $current,
+            ], 422);
+        }
+
         return response()->json($this->repository->updateFields($tenant, $id, [
             'status' => 'rolled_back',
             'rollback_reason' => $data['reason'],
