@@ -8,6 +8,7 @@ use App\Http\Controllers\Controller;
 use App\Repositories\HypothesisRepository;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 /**
@@ -38,8 +39,14 @@ final class HypothesisController extends Controller
             'confidence'      => ['nullable', 'numeric', 'between:0,1'],
         ]);
 
+        $tenant = $this->tenantId($request);
+
+        if (! DB::table('hpbrain_cases')->where('tenant_id', $tenant)->where('id', $data['caseId'])->exists()) {
+            return response()->json(['error' => 'case_not_found'], 404);
+        }
+
         return response()->json($this->repository->insert([
-            'tenant_id'         => $this->tenantId($request),
+            'tenant_id'         => $tenant,
             'case_id'           => $data['caseId'],
             'statement'         => $data['statement'],
             'root_cause_family' => $data['rootCauseFamily'],

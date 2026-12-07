@@ -125,6 +125,13 @@ final class AskPipeline
         $tenantId = $scope->tenantId;
         $conversationId = (string) $conversation->id;
 
+        // The real exception stays server-side; the client gets a generic line.
+        \Illuminate\Support\Facades\Log::warning('ai.conversation.failed', [
+            'conversation_id' => $conversationId,
+            'tenant_id' => $tenantId,
+            'error' => $exception->getMessage(),
+        ]);
+
         $this->conversations->addTurn($conversationId, $tenantId, 'assistant', '', ['error' => $exception->getMessage()]);
 
         $configured
@@ -143,7 +150,9 @@ final class AskPipeline
             'conversation_id' => $conversationId,
             'session_key' => (string) $conversation->session_key,
             'answer' => null,
-            'error' => $exception->getMessage(),
+            'error' => $configured
+                ? 'The assistant could not complete this request. Please try again later.'
+                : 'The AI assistant is not configured for this organization.',
             'configured' => $configured,
         ];
     }

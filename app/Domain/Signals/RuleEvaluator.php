@@ -632,11 +632,8 @@ final class RuleEvaluator
         array $content,
     ): string {
         $contentJson = json_encode($content);
-        $provenanceJson = json_encode([
-            'source'     => $content['source'],
-            'ts'         => now()->format('Y-m-d\TH:i:s\Z'),
-            'confidence' => 1.0,
-        ]);
+        $built = \App\Domain\Signals\EvidenceProvenance::build($content, (string) ($content['source']));
+        $provenanceJson = json_encode($built['provenance']);
 
         DB::table('hpbrain_evidence')->insert([
             'id'            => $evidenceId,
@@ -648,7 +645,7 @@ final class RuleEvaluator
             'evidence_type' => 'observation',
             'content'       => $contentJson,
             'provenance'    => $provenanceJson,
-            'confidence'    => 1.0,
+            'confidence'    => $built['confidence'],
             'hash'          => hash('sha256', $contentJson.'|'.$provenanceJson),
             'status'        => 'active',
             'created_by'    => self::ACTOR,

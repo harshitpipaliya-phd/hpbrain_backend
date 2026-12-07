@@ -58,11 +58,13 @@ Brain does not own them and never writes to them destructively.
 ERP tables that already exist there with real data. The loader refuses non-local
 hosts anyway.
 
-## Neo4j is not needed
+## Neo4j is optional, but now used
 
-ADR-008 defers it. MySQL is the only datastore. Login does not depend on a graph
-database, so you can ignore the Neo4j credentials that were in your old Node
-`.env`.
+MySQL is the system of record and login does not depend on a graph database.
+Neo4j is used as a graph read-model: rows are queued in `hpbrain_kg_graph_outbox`
+and pushed by `php artisan graph:drain` when `graph.driver=neo4j` and
+`graph.sync.writes_enabled` are set. Without a `NEO4J_URI` the health check
+reports `not_configured` and everything else works.
 
 ## If something fails
 
@@ -81,7 +83,7 @@ Paste the exact error if you get stuck.
 ## What this build is
 
 - **149 API endpoints** — all 137 frontend calls have a matching route
-- **34 controllers**, 16 repositories, 39 migrations
+- **34 controllers**, 16 repositories, 133 migrations
 - **JWT auth** with tenant isolation and a role/permission model
 - **69 assertions passing** in `tests/standalone/` — these run without Laravel:
 

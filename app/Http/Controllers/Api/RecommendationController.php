@@ -76,6 +76,11 @@ final class RecommendationController extends Controller
 
         $tenant = $this->tenantId($request);
 
+        // A body tenantId is never trusted; if present it must match the token.
+        if ($data['tenantId'] !== $tenant) {
+            return response()->json(['error' => 'tenant_mismatch'], 422);
+        }
+
         // The foreign key proves the reasoning step exists; it says nothing
         // about who owns it. A recommendation anchored to another tenant's
         // reasoning would cite reasoning this tenant never did.

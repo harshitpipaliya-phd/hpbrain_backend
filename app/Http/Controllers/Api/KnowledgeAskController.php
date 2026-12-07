@@ -89,6 +89,18 @@ final class KnowledgeAskController extends Controller
             ]);
         }
 
+        // Nothing retrieved: the gateway made no model call. Say so plainly
+        // rather than reporting a malformed AI response.
+        if ($response->finishReason === 'no_context') {
+            return response()->json([
+                'query' => $query,
+                'documentsFound' => 0,
+                'answer' => null,
+                'answerStatus' => 'ok_no_evidence',
+                'sources' => [],
+            ]);
+        }
+
         $json = $response->json();
 
         if ($json === null || ! isset($json['answer'])) {

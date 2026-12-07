@@ -1,11 +1,11 @@
 # HP Enterprise Brain — Laravel
 
 Organizational Intelligence & Execution System.
-**Laravel 11 · PHP 8.2+ · MySQL 8.** No Node, no PostgreSQL, no Neo4j.
+**Laravel 11 · PHP 8.2+ · MySQL 8.** No PostgreSQL. Neo4j is an optional graph read-model fed from MySQL through an outbox (`GRAPH_DRIVER`, `graph:drain`); MySQL stays the system of record.
 
 Decisions: [ADR-006](adr/ADR-006-relational-store-mysql.md) MySQL ·
 [ADR-007](adr/ADR-007-laravel-runtime.md) Laravel ·
-[ADR-008](adr/ADR-008-defer-neo4j.md) Neo4j deferred
+[ADR-008](adr/ADR-008-defer-neo4j.md) Neo4j deferred (superseded in practice: the graph sync is now implemented)
 
 **Read [PORT_STATUS.md](PORT_STATUS.md) before writing code** — it states exactly
 what has been verified and what has only been written.
@@ -73,7 +73,7 @@ app/Repositories/         Query Builder data access, tenant-scoped
 app/Http/Controllers/Api/ REST layer — shapes must match web/src/api/*.ts
 adr/                      architecture decision records
 contracts/                ESO + taxonomy schemas — the source of truth
-database/migrations/      38 migrations, MySQL DDL preserved verbatim
+database/migrations/      133 migrations, MySQL DDL preserved verbatim
 web/                      React SPA, carried over unchanged
 ```
 

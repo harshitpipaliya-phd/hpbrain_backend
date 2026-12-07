@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Domain\Events\LoopEvent;
+use App\Domain\Learning\LearningService;
 use Illuminate\Console\Command;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -31,6 +32,7 @@ final class ProcessLoopEvents extends Command
     protected $signature = 'brain:process-events
         {--batch=100 : Events to claim in one pass}
         {--max-retries=3 : Attempts before an event is dead-lettered}
+        {--stuck-minutes=15 : Reset events stuck in processing longer than this back to pending}
         {--once : Process one batch and exit (how the scheduler runs it)}
         {--tenant=* : Only process events for these tenant ids (repeatable; default all)}
         {--type=* : Only process these event types (repeatable; default all)}';
@@ -83,6 +85,12 @@ final class ProcessLoopEvents extends Command
                 $tenants === [] ? 'all' : implode(', ', $tenants),
                 $types === [] ? 'all' : implode(', ', $types),
             ));
+        }
+
+        $reaped = $this->reapStuck(max(1, (int) $this->option('stuck-minutes')), $tenants, $types);
+
+        if ($reaped > 0) {
+            $this->warn("loop-consumer: reset {$reaped} event(s) stuck in 'processing' back to pending.");
         }
 
         $processed = 0;
@@ -142,6 +150,27 @@ final class ProcessLoopEvents extends Command
                 'status'       => 'processing',
                 'processed_at' => $this->now(),
             ]) === 1;
+    }
+
+    /**
+     * Recover events whose worker died after claiming them. claim() stamps
+     * processed_at, so a row still 'processing' past the timeout has no live
+     * owner. Handlers are idempotent, so re-running one is safe.
+     *
+     * @param array<int, string> $tenants
+     * @param array<int, string> $types
+     */
+    private function reapStuck(int $minutes, array $tenants, array $types): int
+    {
+        return DB::table('hpbrain_event_store')
+            ->where('status', 'processing')
+            ->where('processed_at', '<', now()->subMinutes($minutes)->format('Y-m-d H:i:s'))
+            ->when($tenants !== [], fn ($q) => $q->whereIn('tenant_id', $tenants))
+            ->when($types !== [], fn ($q) => $q->whereIn('type', $types))
+            ->update([
+                'status'         => 'pending',
+                'failure_reason' => "reaped: stuck in processing over {$minutes} minute(s)",
+            ]);
     }
 
     private function process(object $event, int $maxRetries): bool
@@ -213,49 +242,57 @@ final class ProcessLoopEvents extends Command
         // writing a duplicate learning.
         $learningId = Uuid::uuid5(Uuid::NAMESPACE_URL, 'eb:learning:'.$outcome->id)->toString();
 
-        if (DB::table('hpbrain_learnings')->where('id', $learningId)->exists()) {
-            // Return, do not update. The learning is a record of what was known
-            // at the time; rewriting it on replay would edit history.
-            return;
-        }
-
         $payload = $this->payloadOf($event);
 
-        DB::table('hpbrain_learnings')->insert([
-            'id'           => $learningId,
-            'tenant_id'    => $event->tenant_id,
-            'outcome_id'   => $outcome->id,
-            'pattern'      => $this->patternFor($outcome),
-            'description'  => $outcome->feedback,
-            // Absent rather than guessed. The publisher derives it by walking
-            // decision -> recommendation -> reasoning step -> mental model, and
-            // NULL means that chain was broken, which is a cross-domain
-            // learning rather than a mislabelled one.
-            'domain'       => $payload['domain'] ?? null,
-            'confidence'   => $outcome->confidence,
-            // ADR-005: only a success is offered back as a pattern to repeat. A
-            // failure is still written — the organization must learn from it —
-            // but grounding must never propose it as a thing to do again.
-            'reusable'     => $outcome->result === 'success' ? 1 : 0,
-            'created_by'   => $event->actor_id,
-            'created_date' => $this->now(),
-        ]);
-
-        // The learning inherits the outcome's thread, and is caused by this
-        // specific event — that pair is what lets the audit trail say not just
-        // "these belong together" but "this one produced that one".
-        $this->emitFollowOn(
-            LoopEvent::LEARNING_WRITTEN,
-            $event,
-            'Learning',
-            $learningId,
-            [
-                'learningId' => $learningId,
-                'outcomeId'  => $outcome->id,
-                'domain'     => $payload['domain'] ?? null,
-                'reusable'   => $outcome->result === 'success',
-            ],
+        // Same policy as LearningService::isReusable (success AND the 0.50
+        // confidence floor) — the two writers must not disagree.
+        $reusable = (new LearningService())->isReusable(
+            (string) $outcome->result,
+            (float) $outcome->confidence,
         );
+
+        // The learning row and its LearningWritten follow-on commit together.
+        // Before, a crash between the two left a learning with no event, and
+        // the replay's "already exists" early return then never emitted it, so
+        // the Memory step was lost for good. Now a replay that finds the
+        // learning still (idempotently) emits the follow-on.
+        DB::transaction(function () use ($event, $outcome, $learningId, $payload, $reusable): void {
+            $existing = DB::table('hpbrain_learnings')->where('id', $learningId)->first();
+
+            if ($existing === null) {
+                DB::table('hpbrain_learnings')->insert([
+                    'id'           => $learningId,
+                    'tenant_id'    => $event->tenant_id,
+                    'outcome_id'   => $outcome->id,
+                    'pattern'      => $this->patternFor($outcome),
+                    'description'  => $outcome->feedback,
+                    // NULL means the domain is unknown; such a learning grounds
+                    // nothing (MemoryGrounding only matches a domain or '*').
+                    'domain'       => $payload['domain'] ?? null,
+                    'confidence'   => $outcome->confidence,
+                    // ADR-005: only a confident success is offered back as a
+                    // pattern to repeat; failures are written but not reused.
+                    'reusable'     => $reusable ? 1 : 0,
+                    'created_by'   => $event->actor_id,
+                    'created_date' => $this->now(),
+                ]);
+            }
+            // An existing learning is never rewritten on replay: it records
+            // what was known at the time.
+
+            $this->emitFollowOn(
+                LoopEvent::LEARNING_WRITTEN,
+                $event,
+                'Learning',
+                $learningId,
+                [
+                    'learningId' => $learningId,
+                    'outcomeId'  => $outcome->id,
+                    'domain'     => $existing->domain ?? ($payload['domain'] ?? null),
+                    'reusable'   => $existing !== null ? (bool) $existing->reusable : $reusable,
+                ],
+            );
+        });
     }
 
     /**

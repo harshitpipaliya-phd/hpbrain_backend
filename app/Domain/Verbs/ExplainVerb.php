@@ -95,6 +95,12 @@ final class ExplainVerb
      */
     private function ground(string $tenantId, string $signalId, string $actorId, ?object $signal): array
     {
+        // Unknown signal in this tenant: no grounding, and in particular no
+        // LearningGrounded events for a phantom subject.
+        if ($signal === null) {
+            return [];
+        }
+
         $evidence = DB::table('hpbrain_evidence')
             ->where('tenant_id', $tenantId)
             ->where('signal_id', $signalId)

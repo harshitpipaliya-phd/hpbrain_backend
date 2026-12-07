@@ -6,6 +6,8 @@ namespace App\Http\Controllers\Api;
 
 use App\Domain\Ai\AiGateway;
 use App\Domain\Ai\AiRequest;
+use App\Domain\Events\EventPublisher;
+use App\Domain\Events\LoopEvent;
 use App\Domain\Learning\LearningService;
 use App\Domain\Learning\MemoryGrounding;
 use App\Http\Controllers\Controller;
@@ -13,6 +15,8 @@ use App\Repositories\LearningRepository;
 use App\Repositories\OutcomeRepository;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Ramsey\Uuid\Uuid;
 use Throwable;
 
 final class LearningController extends Controller
@@ -24,6 +28,7 @@ final class LearningController extends Controller
         private readonly LearningRepository $repository,
         private readonly OutcomeRepository $outcomes,
         private readonly LearningService $learning,
+        private readonly EventPublisher $events,
     ) {
     }
 
@@ -62,15 +67,62 @@ final class LearningController extends Controller
             (float) ($outcome['confidence'] ?? 0)
         );
 
-        return response()->json($this->repository->insert([
+        // Same deterministic id the loop consumer derives for this outcome, so
+        // POST /learnings, a retry of it, and ProcessLoopEvents all converge on
+        // ONE learning per outcome instead of racing to write duplicates.
+        $learningId = Uuid::uuid5(Uuid::NAMESPACE_URL, 'eb:learning:'.$data['outcomeId'])->toString();
+
+        $existing = $this->repository->findById($tenant, $learningId);
+
+        if ($existing !== null) {
+            return response()->json($existing, 200);
+        }
+
+        $domain = $this->domainOf($tenant, $data['outcomeId']);
+
+        $row = [
+            'id'          => $learningId,
             'tenant_id'   => $tenant,
             'outcome_id'  => $data['outcomeId'],
             'pattern'     => $data['pattern'],
             'description' => $data['description'] ?? null,
+            'domain'      => $domain,
             'confidence'  => (float) ($outcome['confidence'] ?? 0),
             'reusable'    => $reusable,
             'created_by'  => $this->actorId($request),
-        ]), 201);
+        ];
+
+        $this->events->publishInTransaction(
+            LoopEvent::LEARNING_WRITTEN,
+            $tenant,
+            'Learning',
+            $this->actorId($request),
+            [
+                'learningId' => $learningId,
+                'outcomeId'  => $data['outcomeId'],
+                'domain'     => $domain,
+                'reusable'   => $reusable,
+            ],
+            fn () => ['entityId' => $learningId, 'result' => $this->repository->insert($row)],
+            correlationId: (string) ($outcome['decision_id'] ?? $learningId),
+        );
+
+        return response()->json($this->repository->findById($tenant, $learningId), 201);
+    }
+
+    /** The domain the OutcomeRecorded event derived for this outcome, if any. */
+    private function domainOf(string $tenant, string $outcomeId): ?string
+    {
+        $payload = DB::table('hpbrain_event_store')
+            ->where('tenant_id', $tenant)
+            ->where('type', LoopEvent::OUTCOME_RECORDED->value)
+            ->where('entity_id', $outcomeId)
+            ->value('payload');
+
+        $decoded = json_decode((string) $payload, true);
+        $domain = is_array($decoded) ? ($decoded['domain'] ?? null) : null;
+
+        return is_string($domain) && $domain !== '' ? $domain : null;
     }
 
     /**
@@ -105,6 +157,17 @@ final class LearningController extends Controller
         }
 
         $documents = $memory->retrieveSemantic($tenant, $query);
+
+        // Nothing retrieved means nothing to ground on: answer null rather than
+        // letting the model speak from its own priors about this organization.
+        if ($documents === []) {
+            return response()->json([
+                'query' => $query,
+                'documentsFound' => 0,
+                'answer' => null,
+                'answerStatus' => 'no_evidence',
+            ]);
+        }
 
         if (! $ai->isConfigured()) {
             return response()->json([
@@ -155,7 +218,7 @@ final class LearningController extends Controller
             'query' => $query,
             'documentsFound' => count($documents),
             'answer' => trim((string) $json['answer']),
-            'answerStatus' => count($documents) === 0 ? 'ok_no_evidence' : 'ok',
+            'answerStatus' => 'ok',
         ]);
     }
 }

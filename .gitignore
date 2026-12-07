@@ -88,3 +88,14 @@ desktop.ini
 # template is the one deliberate exception.
 .env.*
 !.env.example
+
+# Local diagnostics and scratch files (do not commit)
+bash.exe.stackdump
+laravel-serve.*.log
+routes-audit.txt
+check_*.php
+diagnose_students*.php
+verify_data.php
+~$*.docx
+/storage/logs/drain_*
+/web/vite-dev*.log

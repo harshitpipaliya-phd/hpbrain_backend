@@ -2,7 +2,7 @@
 
 ## Current State
 
-Events are written to `hpbrain_event_store` by producers. The event store, dead-letter queue, and consumer state tables exist. However, **no consumers run**. Events accumulate as `pending` and are never processed.
+Events are written to `hpbrain_event_store` by producers. The event store, dead-letter queue, and consumer state tables exist. Consumers exist (`events:process`, `brain:process-events`) but must be scheduled or run by the operator; verify they are running before relying on the loop.
 
 ## Required Architecture
 
@@ -47,22 +47,27 @@ Event created
 
 ## Operational Commands
 
+Verified against `php artisan list`. Only these exist:
+
 ```bash
-# Process pending events
-php artisan events:process
+# Process pending events from the outbox (batch default 50)
+php artisan events:process --batch=50
 
-# Retry failed events
-php artisan events:retry --all
+# Loop-event processor: claims, retries (--max-retries, default 3),
+# dead-letters, resets stuck events (--stuck-minutes); filter with --tenant / --type
+php artisan brain:process-events --once
 
-# Replay a specific event
-php artisan events:replay {eventId}
-
-# Inspect dead-letter queue
-php artisan events:dlq
-
-# Clear dead-letter queue (requires confirmation)
-php artisan events:dlq:clear
+# SQL -> Neo4j graph outbox
+php artisan graph:drain
+php artisan graph:reconcile [--fix]
+php artisan graph:backfill-outbox
 ```
+
+The commands `events:retry`, `events:replay`, `events:dlq` and `events:dlq:clear`
+that earlier versions of this document listed **do not exist**. Replay and
+dead-letter inspection are not yet available as commands; inspect
+`hpbrain_dead_letter_queue` directly (it has no `tenant_id`; join through
+`event_id` to `hpbrain_event_store`).
 
 ## Monitoring
 
@@ -72,4 +77,4 @@ php artisan events:dlq:clear
 
 ## Known Gap
 
-**No consumers run.** Events are written, queryable, replayable, and dead-letterable, but nothing processes `status = 'pending'`. The outbox fills and never drains. Closing this gap is required before the platform can be considered production-ready.
+Operator-facing replay and dead-letter commands are not implemented (see above), and the Implementation Plan list is a design sketch, not a description of what exists.

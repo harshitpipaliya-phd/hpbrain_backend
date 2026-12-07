@@ -11,6 +11,7 @@ use App\Repositories\OutcomeRepository;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Ramsey\Uuid\Uuid;
 
@@ -73,6 +74,13 @@ final class OutcomeController extends Controller
 
         $tenant = $this->tenantId($request);
 
+        // The body tenantId is validated as required but was never compared to
+        // anything. A mismatch is a client that believes it is writing into a
+        // different tenant; refuse rather than silently write into the token's.
+        if ((string) $data['tenantId'] !== $tenant) {
+            return response()->json(['error' => 'tenant_mismatch'], 400);
+        }
+
         // The foreign key proves the decision EXISTS. It cannot check ownership
         // and it cannot check status, which are the two things that matter.
         $decisionStatus = DB::table('hpbrain_decisions')
@@ -86,6 +94,26 @@ final class OutcomeController extends Controller
                 // null distinguishes "no such decision in this tenant" from
                 // "found, but still proposed".
                 'status' => $decisionStatus,
+            ], 422);
+        }
+
+        // If the decision has been executed, at least one execution must still
+        // stand. An outcome measured against only rolled-back / cancelled runs
+        // describes something that was undone. (Decisions with no execution
+        // record are still accepted, and in-flight executions are accepted so
+        // the existing loop flow is unchanged.)
+        $executionStatuses = ! Schema::hasTable('hpbrain_eso_executions') ? [] : DB::table('hpbrain_eso_executions')
+            ->where('tenant_id', $tenant)
+            ->where('decision_id', $data['decisionId'])
+            ->pluck('status')
+            ->map(fn ($s) => strtolower((string) $s))
+            ->all();
+
+        if ($executionStatuses !== []
+            && array_diff($executionStatuses, ['rolled_back', 'cancelled', 'canceled']) === []) {
+            return response()->json([
+                'error'  => 'execution_not_completed',
+                'reason' => 'Every execution of this decision was rolled back or cancelled.',
             ], 422);
         }
 
@@ -167,16 +195,41 @@ final class OutcomeController extends Controller
      */
     private function domainFor(string $tenant, string $decisionId): ?string
     {
-        $domain = DB::table('hpbrain_decisions as d')
+        // No HTTP path binds a mental model to a reasoning step, so the model
+        // domain is usually absent. Fall back to the classification of the
+        // step's signal — the SAME vocabulary MemoryGrounding::retrieveFor()
+        // is queried with (ExplainVerb passes signal.classification), so what
+        // is written here is what is read back. Both links are LEFT joins so a
+        // missing model no longer discards the whole chain.
+        $hasSignals = Schema::hasTable('hpbrain_signals');
+
+        $row = DB::table('hpbrain_decisions as d')
             ->join('hpbrain_recommendations as r', 'r.id', '=', 'd.recommendation_id')
             ->join('hpbrain_reasoning_steps as s', 's.id', '=', 'r.reasoning_step_id')
-            ->join('hpbrain_mental_models as m', 'm.id', '=', 's.mental_model_id')
+            ->leftJoin('hpbrain_mental_models as m', function ($j) use ($tenant) {
+                $j->on('m.id', '=', 's.mental_model_id')->where('m.tenant_id', '=', $tenant);
+            })
+            ->when($hasSignals, fn ($q) => $q->leftJoin('hpbrain_signals as g', function ($j) use ($tenant) {
+                $j->on('g.id', '=', 's.signal_id')->where('g.tenant_id', '=', $tenant);
+            }))
             ->where('d.tenant_id', $tenant)
-            ->where('m.tenant_id', $tenant)
             ->where('d.id', $decisionId)
-            ->value('m.domain');
+            ->select('m.domain as model_domain', $hasSignals ? 'g.classification as signal_class' : DB::raw('NULL as signal_class'))
+            ->first();
 
-        return is_string($domain) && $domain !== '' ? $domain : null;
+        if ($row === null) {
+            return null;
+        }
+
+        // An 'unclassified' signal has no domain; null is inert at read time
+        // (a NULL-domain learning grounds nothing unless explicitly '*').
+        foreach ([$row->model_domain, $row->signal_class] as $candidate) {
+            if (is_string($candidate) && trim($candidate) !== '' && strtolower(trim($candidate)) !== 'unclassified') {
+                return trim($candidate);
+            }
+        }
+
+        return null;
     }
 
 }

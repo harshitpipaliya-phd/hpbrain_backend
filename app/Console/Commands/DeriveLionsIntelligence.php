@@ -30,9 +30,14 @@ final class DeriveLionsIntelligence extends Command
 
     private const AUTHOR = 'lions-derived';
 
-    private const RESULT_DS = 'lions-result-data';
+    /** Fallbacks only; the tenant's declared dataset roles (DatasetRegistry) win. */
+    private const DEFAULT_RESULT_DS = 'lions-result-data';
 
-    private const FEE_DS = 'lions-fees-data';
+    private const DEFAULT_FEE_DS = 'lions-fees-data';
+
+    private string $resultDs = self::DEFAULT_RESULT_DS;
+
+    private string $feeDs = self::DEFAULT_FEE_DS;
 
     private string $tenant;
 
@@ -41,6 +46,9 @@ final class DeriveLionsIntelligence extends Command
     public function handle(): int
     {
         $this->tenant = (string) $this->option('tenant');
+        $registry = app(\App\Domain\School\DatasetRegistry::class);
+        $this->resultDs = $registry->academic($this->tenant) ?? self::DEFAULT_RESULT_DS;
+        $this->feeDs = $registry->fees($this->tenant) ?? self::DEFAULT_FEE_DS;
         $this->now = now()->format('Y-m-d H:i:s');
 
         $this->info("Aggregating real Lions data (tenant {$this->tenant})...");
@@ -97,7 +105,7 @@ final class DeriveLionsIntelligence extends Command
              FROM hpbrain_operational_records
              WHERE tenant_id = ? AND dataset = ? AND quantity > 0
              GROUP BY status, category, sub_category, YEAR(occurred_at)',
-            [$t, self::RESULT_DS]
+            [$t, $this->resultDs]
         );
 
         $this->line('  building per-student summary (scan 2 of 2)...');
@@ -109,7 +117,7 @@ final class DeriveLionsIntelligence extends Command
              FROM hpbrain_operational_records
              WHERE tenant_id = ? AND dataset = ? AND quantity > 0
              GROUP BY subject_ref, status, category',
-            [$t, self::RESULT_DS]
+            [$t, $this->resultDs]
         );
     }
 
@@ -193,7 +201,7 @@ final class DeriveLionsIntelligence extends Command
                     MIN(occurred_at) first_receipt, MAX(occurred_at) last_receipt
              FROM hpbrain_operational_records
              WHERE tenant_id = ? AND dataset = ?',
-            [$t, self::FEE_DS]
+            [$t, $this->feeDs]
         );
 
         $byMode = DB::select(
@@ -201,7 +209,7 @@ final class DeriveLionsIntelligence extends Command
              FROM hpbrain_operational_records
              WHERE tenant_id = ? AND dataset = ? AND category IS NOT NULL
              GROUP BY category ORDER BY records DESC',
-            [$t, self::FEE_DS]
+            [$t, $this->feeDs]
         );
 
         $feeByStandard = DB::select(
@@ -210,7 +218,7 @@ final class DeriveLionsIntelligence extends Command
              FROM hpbrain_operational_records
              WHERE tenant_id = ? AND dataset = ? AND status IS NOT NULL
              GROUP BY status ORDER BY amount DESC',
-            [$t, self::FEE_DS]
+            [$t, $this->feeDs]
         );
 
         $byMonth = DB::select(
@@ -218,7 +226,7 @@ final class DeriveLionsIntelligence extends Command
              FROM hpbrain_operational_records
              WHERE tenant_id = ? AND dataset = ? AND sub_category IS NOT NULL
              GROUP BY sub_category ORDER BY records DESC LIMIT 12',
-            [$t, self::FEE_DS]
+            [$t, $this->feeDs]
         );
 
         $collectors = DB::select(
@@ -226,7 +234,7 @@ final class DeriveLionsIntelligence extends Command
              FROM hpbrain_operational_records
              WHERE tenant_id = ? AND dataset = ? AND owner_name IS NOT NULL
              GROUP BY owner_name ORDER BY records DESC LIMIT 5',
-            [$t, self::FEE_DS]
+            [$t, $this->feeDs]
         );
 
         // Students whose whole academic history sits under 40% — the single
@@ -842,8 +850,10 @@ final class DeriveLionsIntelligence extends Command
                 'id' => $outcomeId,
                 'tenant_id' => $this->tenant,
                 'decision_id' => $decisionId,
-                'result' => 'success',
-                'metrics' => json_encode($find['metrics']),
+                // A baseline is not a measured result. Never 'success': that
+                // would feed real memory grounding with a fabricated win.
+                'result' => 'illustrative',
+                'metrics' => json_encode($find['metrics'] + ['illustrative' => true, 'derived' => true]),
                 'kpis' => json_encode(['baseline_pct' => $find['metrics']['cohort_average_pct'] ?? null]),
                 'evidence_ids' => json_encode($signalId ? [$signalId] : []),
                 'feedback' => 'Baseline established from the school\'s own assessment history; the next exam cycle is the comparison point.',
@@ -856,11 +866,11 @@ final class DeriveLionsIntelligence extends Command
                 'id' => (string) Uuid::uuid4(),
                 'tenant_id' => $this->tenant,
                 'outcome_id' => $outcomeId,
-                'pattern' => 'Cohort gaps are visible in the assessment record long before they surface in results reporting.',
+                'pattern' => '[Illustrative] Cohort gaps are visible in the assessment record long before they surface in results reporting.',
                 'description' => $find['observation'],
                 'domain' => $find['category'],
                 'confidence' => $find['confidence'],
-                'reusable' => 1,
+                'reusable' => 0, // derived/illustrative: must not ground real memory
                 'created_by' => self::AUTHOR,
                 'created_date' => $this->now,
             ]);
@@ -903,7 +913,7 @@ final class DeriveLionsIntelligence extends Command
     {
         return [
             'derivation' => 'sql_aggregation',
-            'source_datasets' => [self::RESULT_DS, self::FEE_DS],
+            'source_datasets' => [$this->resultDs, $this->feeDs],
             'source_records' => $facts['results']['records'] + $facts['fees']['records'],
             'figures' => 'derived_from_operational_records',
             'workflow_status' => 'illustrative — owner, timing and execution state are demonstration scaffolding, not recorded organizational acts',

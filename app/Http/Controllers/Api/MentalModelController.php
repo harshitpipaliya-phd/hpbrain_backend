@@ -143,6 +143,16 @@ final class MentalModelController extends Controller
             ]);
         }
 
+        // Nothing retrieved: the gateway made no model call.
+        if ($response->finishReason === 'no_context') {
+            return response()->json([
+                'query' => $query,
+                'documentsFound' => 0,
+                'answer' => null,
+                'answerStatus' => 'ok_no_evidence',
+            ]);
+        }
+
         $json = $response->json();
 
         if ($json === null || ! isset($json['answer'])) {

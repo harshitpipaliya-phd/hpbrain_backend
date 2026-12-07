@@ -160,6 +160,10 @@ final class ReasoningEngineController extends Controller
     {
         $data = $request->validate(['signalId' => ['required', 'string', 'size:36']]);
 
+        if ($missing = $this->signalMissing($request, $data['signalId'])) {
+            return $missing;
+        }
+
         return $this->runVerb(Verb::EXPLAIN, fn () => $this->explain->run(
             $this->tenantId($request),
             $data['signalId'],
@@ -197,6 +201,10 @@ final class ReasoningEngineController extends Controller
     {
         $data = $request->validate(['signalId' => ['required', 'string', 'size:36']]);
 
+        if ($missing = $this->signalMissing($request, $data['signalId'])) {
+            return $missing;
+        }
+
         return $this->runVerb(Verb::RECOMMEND, fn () => $this->recommend->run(
             $this->tenantId($request),
             $data['signalId'],
@@ -216,6 +224,14 @@ final class ReasoningEngineController extends Controller
             $this->actorId($request),
             (string) $request->attributes->get('auth.role'),
         ));
+    }
+
+    private function signalMissing(Request $request, string $signalId): ?JsonResponse
+    {
+        $exists = DB::table('hpbrain_signals')
+            ->where('tenant_id', $this->tenantId($request))->where('id', $signalId)->exists();
+
+        return $exists ? null : response()->json(['error' => 'signal_not_found'], 404);
     }
 
     /** Is organizational memory compounding? (EB-DP Ch.15 KPI, ADR-005.) */

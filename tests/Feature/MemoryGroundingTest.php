@@ -194,7 +194,7 @@ final class MemoryGroundingTest extends TestCase
     public function test_a_domain_query_also_returns_cross_domain_learnings(): void
     {
         $inDomain    = $this->seedLearning('finance', 0.9);
-        $crossDomain = $this->seedLearning(null, 0.7);
+        $crossDomain = $this->seedLearning(MemoryGrounding::CROSS_DOMAIN, 0.7);
         $otherDomain = $this->seedLearning('pedagogy', 0.95);
 
         $ids = array_column($this->memory()->retrieveFor(self::TENANT, 'finance'), 'id');
@@ -409,7 +409,7 @@ final class MemoryGroundingTest extends TestCase
         $signalId = $this->seedExplainableSignal();
 
         $a = $this->seedLearning('finance', 0.9);
-        $b = $this->seedLearning(null, 0.6);
+        $b = $this->seedLearning(MemoryGrounding::CROSS_DOMAIN, 0.6);
         $this->seedLearning('pedagogy', 0.99);          // different wedge
         $this->seedLearning('finance', 0.99, reusable: false); // not reusable
 
@@ -518,7 +518,7 @@ final class MemoryGroundingTest extends TestCase
         [$assignmentId, $capabilityId] = $this->seedAssessable();
 
         $a = $this->seedLearning('finance', 0.9);
-        $b = $this->seedLearning(null, 0.5);
+        $b = $this->seedLearning(MemoryGrounding::CROSS_DOMAIN, 0.5);
         $this->seedLearning('pedagogy', 0.99);
 
         $this->assess($assignmentId, $capabilityId);

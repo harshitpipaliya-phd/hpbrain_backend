@@ -5,6 +5,9 @@
   "license": "proprietary",
   "require": {
     "php": "^8.2",
+    "ext-mbstring": "*",
+    "ext-pdo_mysql": "*",
+    "ext-zip": "*",
     "firebase/php-jwt": "^6.10",
     "laravel/framework": "^11.0",
     "laravel/tinker": "^2.9",
