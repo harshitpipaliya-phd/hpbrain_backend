@@ -9,10 +9,19 @@ declare(strict_types=1);
  * ADR-008 defers Neo4j out of v1: MySQL (GraphProjection) is the sole store,
  * and that is this file's default. The 'neo4j' driver names
  * App\Domain\Graph\Neo4jGraphAdapter, which exists and is unit-testable
- * (mocked client) but is never selected by this default, and nothing in this
- * installation's .env provisions real Neo4j credentials — flipping
- * GRAPH_DRIVER to 'neo4j' without them would fail closed at first use, not
- * silently misbehave, because the adapter builds its client lazily.
+ * (mocked client) but is never selected by this default.
+ *
+ * CORRECTED (2026-12-09): this comment previously claimed "nothing in this
+ * installation's .env provisions real Neo4j credentials" — false for this
+ * environment. NEO4J_URI/USERNAME/PASSWORD/DATABASE are all set, pointed at
+ * dev.triz.co.in:7687 — the same host/port G2G's own backend (hp_erp) syncs
+ * to; K-12 runs on a fully separate instance at port 7688. Flipping
+ * GRAPH_DRIVER to 'neo4j' today would therefore connect successfully, not
+ * fail closed — what actually keeps this installation on MySQL by default
+ * is this file's own default value, plus the `sync.writes_enabled`
+ * double-gate below (GraphDrain never constructs a Neo4jWriter unless BOTH
+ * `driver` and `writes_enabled` are explicitly set), not an absence of
+ * credentials.
  */
 return [
 
