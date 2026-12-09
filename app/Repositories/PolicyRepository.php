@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repositories;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -15,6 +16,10 @@ use Illuminate\Support\Facades\DB;
  */
 final class PolicyRepository extends BaseRepository
 {
+    public function __construct(private readonly GraphOutbox $outbox)
+    {
+    }
+
     protected function table(): string
     {
         return 'hpbrain_policies';
@@ -61,6 +66,23 @@ final class PolicyRepository extends BaseRepository
         // NOT scoped(): scoped() applies a WHERE clause, which is meaningless
         // on an INSERT and would silently no-op on some drivers.
         DB::table($this->table())->insert($row);
+
+        $this->outbox->node((string) $row['tenant_id'], 'Policy', (string) $row['id'], [
+            'name'       => $row['name'] ?? null,
+            'policyType' => $row['policy_type'] ?? null,
+            'version'    => $row['version'] ?? null,
+            'status'     => $row['status'] ?? null,
+        ]);
+
+        // createVersion() cuts a new row directly via DB::table(), bypassing
+        // this method — see PolicyController::createVersion() for the
+        // matching enqueue of the supersedes edge on that path.
+        if (! empty($row['previous_version_id'])) {
+            $this->outbox->relationship(
+                (string) $row['tenant_id'], 'supersedes',
+                'Policy', (string) $row['id'], 'Policy', (string) $row['previous_version_id'],
+            );
+        }
 
         return $row;
     }

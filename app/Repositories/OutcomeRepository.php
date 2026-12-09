@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repositories;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -15,6 +16,10 @@ use Illuminate\Support\Facades\DB;
  */
 final class OutcomeRepository extends BaseRepository
 {
+    public function __construct(private readonly GraphOutbox $outbox)
+    {
+    }
+
     protected function table(): string
     {
         return 'hpbrain_outcomes';
@@ -52,6 +57,18 @@ final class OutcomeRepository extends BaseRepository
         // NOT scoped(): scoped() applies a WHERE clause, which is meaningless
         // on an INSERT and would silently no-op on some drivers.
         DB::table($this->table())->insert($row);
+
+        $this->outbox->node((string) $row['tenant_id'], 'Outcome', (string) $row['id'], [
+            'result'     => $row['result'] ?? null,
+            'confidence' => $row['confidence'] ?? null,
+        ]);
+
+        if (! empty($row['decision_id'])) {
+            $this->outbox->relationship(
+                (string) $row['tenant_id'], 'resulted_in',
+                'Decision', (string) $row['decision_id'], 'Outcome', (string) $row['id'],
+            );
+        }
 
         return $row;
     }

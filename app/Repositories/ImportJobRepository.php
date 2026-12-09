@@ -4,10 +4,15 @@ declare(strict_types=1);
 
 namespace App\Repositories;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use Illuminate\Support\Facades\DB;
 
 final class ImportJobRepository extends BaseRepository
 {
+    public function __construct(private readonly GraphOutbox $outbox)
+    {
+    }
+
     protected function table(): string
     {
         return 'hpbrain_import_jobs';
@@ -69,6 +74,12 @@ final class ImportJobRepository extends BaseRepository
             'updated_date'   => $now,
         ]);
 
+        $this->outbox->node($tenantId, 'ImportJob', $id, [
+            'importType' => $data['import_type'],
+            'entityType' => $data['entity_type'],
+            'status'     => $data['status'] ?? 'pending',
+        ]);
+
         return $this->find($tenantId, $id);
     }
 
@@ -104,6 +115,10 @@ final class ImportJobRepository extends BaseRepository
         }
 
         $this->scoped($tenantId)->where('id', $id)->update($fields);
+
+        if (array_key_exists('status', $fields)) {
+            $this->outbox->node($tenantId, 'ImportJob', $id, ['status' => $fields['status']]);
+        }
 
         return $this->find($tenantId, $id);
     }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use App\Domain\Policy\PolicyService;
 use App\Http\Controllers\Controller;
 use App\Repositories\PolicyRepository;
@@ -30,6 +31,7 @@ final class PolicyController extends Controller
     public function __construct(
         private readonly PolicyRepository $repository,
         private readonly PolicyService $policies,
+        private readonly GraphOutbox $graphOutbox,
     ) {
     }
 
@@ -119,6 +121,8 @@ final class PolicyController extends Controller
             DB::table('hpbrain_policies')->where('tenant_id', $tenant)->where('id', $id)
                 ->update(['status' => 'superseded', 'updated_date' => now()->format('Y-m-d H:i:s')]);
 
+            $this->graphOutbox->node($tenant, 'Policy', $id, ['status' => 'superseded']);
+
             $row = [
                 'id'                  => Uuid::uuid4()->toString(),
                 'tenant_id'           => $tenant,
@@ -134,6 +138,18 @@ final class PolicyController extends Controller
             ];
 
             DB::table('hpbrain_policies')->insert($row);
+
+            $this->graphOutbox->node((string) $row['tenant_id'], 'Policy', (string) $row['id'], [
+                'name'       => $row['name'] ?? null,
+                'policyType' => $row['policy_type'] ?? null,
+                'version'    => $row['version'] ?? null,
+                'status'     => $row['status'] ?? null,
+            ]);
+
+            $this->graphOutbox->relationship(
+                (string) $row['tenant_id'], 'supersedes',
+                'Policy', (string) $row['id'], 'Policy', (string) $row['previous_version_id'],
+            );
 
             return response()->json($this->present($row), 201);
         });
