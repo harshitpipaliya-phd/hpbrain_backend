@@ -9,6 +9,7 @@ use App\Domain\Eso\EsoPreflight;
 use App\Domain\Eso\EsoStatus;
 use App\Domain\Events\EventPublisher;
 use App\Domain\Events\LoopEvent;
+use App\Domain\Graph\Sync\GraphOutbox;
 use App\Http\Controllers\Controller;
 use App\Repositories\EsoExecutionRepository;
 use Illuminate\Http\JsonResponse;
@@ -32,6 +33,7 @@ final class EsoExecutionController extends Controller
     public function __construct(
         private readonly EsoExecutionRepository $repository,
         private readonly EventPublisher $events,
+        private readonly GraphOutbox $graphOutbox,
     ) {}
 
     public function index(Request $request): JsonResponse
@@ -1025,6 +1027,11 @@ final class EsoExecutionController extends Controller
                 'evidence_id' => $evidenceId,
                 'linked_date' => now()->format('Y-m-d H:i:s'),
             ]);
+
+            $this->graphOutbox->relationship(
+                $tenant, 'cited_in_execution',
+                'Evidence', $evidenceId, 'EsoExecution', $executionId,
+            );
         }
     }
 }

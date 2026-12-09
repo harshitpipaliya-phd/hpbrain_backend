@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Graph\Sync;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
 
 /**
@@ -41,6 +42,17 @@ final class IntelligenceFamilyRows
             'Recommendation' => 'hpbrain_recommendations',
             'Decision'       => 'hpbrain_decisions',
             'Capability'     => 'hpbrain_capabilities',
+            'EsoDefinition'  => 'hpbrain_eso_definitions',
+            'EsoExecution'   => 'hpbrain_eso_executions',
+            'Outcome'        => 'hpbrain_outcomes',
+            'Learning'       => 'hpbrain_learnings',
+            'Risk'           => 'hpbrain_risks',
+            'CapabilityProficiency' => 'hpbrain_capability_proficiency',
+            'CapabilityTask'        => 'hpbrain_capability_tasks',
+            'KnowledgeAsset'        => 'hpbrain_knowledge_assets',
+            'Policy'                => 'hpbrain_policies',
+            'Role'                  => 'hpbrain_roles',
+            'ImportJob'             => 'hpbrain_import_jobs',
             default          => throw new InvalidArgumentException("IntelligenceFamilyRows given non-intelligence-family label \"{$label}\"."),
         };
     }
@@ -48,7 +60,27 @@ final class IntelligenceFamilyRows
     /** @return array<int, string> every intelligence-family label, in sync dependency order (nodes with no intra-family dependency first) */
     public static function labels(): array
     {
-        return ['Signal', 'Evidence', 'Case', 'Hypothesis', 'Recommendation', 'Decision', 'Capability'];
+        return [
+            'Signal', 'Evidence', 'Case', 'Hypothesis', 'Recommendation', 'Decision', 'Capability',
+            // EsoDefinition has no intra-family dependency (authored/seeded); EsoExecution depends on
+            // both Decision (already above) and EsoDefinition; Outcome depends on Decision; Learning
+            // depends on Outcome. Each listed after everything it can reference.
+            'EsoDefinition', 'EsoExecution', 'Outcome', 'Learning',
+            // Risk depends only on Decision/Recommendation (already above), when either is set.
+            'Risk',
+            // CapabilityTask depends only on Capability (already above). CapabilityProficiency
+            // depends on Capability (via its assignment) and optionally Evidence (already above).
+            'CapabilityTask', 'CapabilityProficiency',
+            // KnowledgeAsset depends on Person/Department/Capability, all already above.
+            'KnowledgeAsset',
+            // Policy's own supersedes edge points at another Policy row, which does not
+            // need to already be synced for the fact to enqueue (GraphOutbox does not
+            // check target existence). Role has no intra-family dependency.
+            'Policy', 'Role',
+            // ImportJob has no intra-family dependency it can reconstruct from a cold
+            // row — see GraphProjection::expandEntity()'s ImportJob comment.
+            'ImportJob',
+        ];
     }
 
     /** @return array<string, mixed> */
@@ -92,6 +124,56 @@ final class IntelligenceFamilyRows
                 'category'        => $row->category ?? null,
                 'status'          => $row->status ?? null,
             ],
+            'EsoDefinition' => [
+                'esoCode'   => $row->eso_code ?? null,
+                'status'    => $row->status ?? null,
+                'objective' => $row->objective ?? null,
+            ],
+            'EsoExecution' => [
+                'status'       => $row->status ?? null,
+                'executorType' => $row->executor_type ?? null,
+            ],
+            'Outcome' => [
+                'result'     => $row->result ?? null,
+                'confidence' => $row->confidence ?? null,
+            ],
+            'Learning' => [
+                'pattern'    => $row->pattern ?? null,
+                'reusable'   => $row->reusable ?? null,
+                'confidence' => $row->confidence ?? null,
+            ],
+            'Risk' => [
+                'category' => $row->category ?? null,
+                'score'    => $row->score ?? null,
+                'status'   => $row->status ?? null,
+            ],
+            'CapabilityProficiency' => [
+                'capabilityState' => $row->capability_state ?? null,
+                'assessedDate'    => $row->assessed_date ?? null,
+            ],
+            'CapabilityTask' => [
+                'name'             => $row->name ?? null,
+                'evidenceRequired' => $row->evidence_required ?? null,
+            ],
+            'KnowledgeAsset' => [
+                'title'    => $row->title ?? null,
+                'category' => $row->category ?? null,
+                'status'   => $row->status ?? null,
+            ],
+            'Policy' => [
+                'policyType' => $row->policy_type ?? null,
+                'version'    => $row->version ?? null,
+                'status'     => $row->status ?? null,
+            ],
+            'Role' => [
+                'category' => $row->category ?? null,
+                'status'   => $row->status ?? null,
+            ],
+            'ImportJob' => [
+                'importType' => $row->import_type ?? null,
+                'entityType' => $row->entity_type ?? null,
+                'status'     => $row->status ?? null,
+            ],
             default => throw new InvalidArgumentException("IntelligenceFamilyRows given non-intelligence-family label \"{$label}\"."),
         };
     }
@@ -117,13 +199,199 @@ final class IntelligenceFamilyRows
             'Hypothesis' => empty($row->case_id) ? [] : [
                 self::edge('has_hypothesis', 'Case', (string) $row->case_id, 'Hypothesis', (string) $row->id),
             ],
-            'Decision' => empty($row->recommendation_id) ? [] : [
-                self::edge('decided_by', 'Recommendation', (string) $row->recommendation_id, 'Decision', (string) $row->id),
-            ],
+            'Decision' => self::decisionEdges($tenantId, $row),
             'Recommendation' => self::recommendationLedTo($tenantId, $row),
             'Capability' => self::capabilityHasCapability($tenantId, $row),
+            'EsoExecution' => self::esoExecutionEdges($tenantId, $row),
+            'Outcome' => empty($row->decision_id) ? [] : [
+                self::edge('resulted_in', 'Decision', (string) $row->decision_id, 'Outcome', (string) $row->id),
+            ],
+            'Learning' => empty($row->outcome_id) ? [] : [
+                self::edge('learned_from', 'Outcome', (string) $row->outcome_id, 'Learning', (string) $row->id),
+            ],
+            'Risk' => self::riskEdges($row),
+            'CapabilityTask' => empty($row->capability_id) ? [] : [
+                self::edge('breaks_down_into', 'Capability', (string) $row->capability_id, 'CapabilityTask', (string) $row->id),
+            ],
+            'CapabilityProficiency' => self::capabilityProficiencyEdges($tenantId, $row),
+            'KnowledgeAsset' => self::knowledgeAssetEdges($row),
+            'Policy' => empty($row->previous_version_id) ? [] : [
+                self::edge('supersedes', 'Policy', (string) $row->id, 'Policy', (string) $row->previous_version_id),
+            ],
+            'Role' => self::roleAssignedEdges($tenantId, $row),
             default => [],
         };
+    }
+
+    /**
+     * assigned_role (Person -> Role), one per current hpbrain_person_roles
+     * row for this role — the join table has no label of its own, so (same
+     * pattern as capabilityHasCapability()) it is derived here from the Role
+     * side, current assignments only (no end_date, or end_date in the
+     * future — same discipline GraphVocabulary's reports_to entry already
+     * documents for a lapsed-vs-current assignment).
+     *
+     * @return array<int, array{type: string, fromLabel: string, fromId: string, toLabel: string, toId: string}>
+     */
+    private static function roleAssignedEdges(string $tenantId, object $row): array
+    {
+        return DB::table('hpbrain_person_roles')
+            ->where('tenant_id', $tenantId)
+            ->where('role_id', $row->id)
+            ->where(function ($w): void {
+                $w->whereNull('end_date')->orWhere('end_date', '>', now()->format('Y-m-d H:i:s'));
+            })
+            ->pluck('person_id')
+            ->map(fn ($personId): array => self::edge('assigned_role', 'Person', (string) $personId, 'Role', (string) $row->id))
+            ->all();
+    }
+
+    /**
+     * authored_by (-> Person, always attempted — created_by is never null),
+     * filed_under (-> Department) and documents (-> Capability, one edge per
+     * id in the JSON array) — the same edges KnowledgeLibraryController::
+     * store() enqueues live for created_by, re-derived here from a cold row,
+     * plus the two columns store() never actually sets (see
+     * GraphVocabulary's caveat) for any row populated out of band.
+     *
+     * @return array<int, array{type: string, fromLabel: string, fromId: string, toLabel: string, toId: string}>
+     */
+    private static function knowledgeAssetEdges(object $row): array
+    {
+        $edges = [];
+
+        if (! empty($row->created_by)) {
+            $edges[] = self::edge('authored_by', 'KnowledgeAsset', (string) $row->id, 'Person', (string) $row->created_by);
+        }
+
+        if (! empty($row->department_id)) {
+            $edges[] = self::edge('filed_under', 'KnowledgeAsset', (string) $row->id, 'Department', (string) $row->department_id);
+        }
+
+        $capabilityIds = json_decode((string) ($row->related_capability_ids ?? '[]'), true);
+        $capabilityIds = is_array($capabilityIds) ? array_map('strval', $capabilityIds) : [];
+
+        foreach ($capabilityIds as $capabilityId) {
+            $edges[] = self::edge('documents', 'KnowledgeAsset', (string) $row->id, 'Capability', $capabilityId);
+        }
+
+        return $edges;
+    }
+
+    /**
+     * demonstrates (CapabilityProficiency -> Capability, via the row's
+     * assignment) and assessed_with (Evidence -> CapabilityProficiency, when
+     * evidence_ref is set) — the same two edges KasbaController::
+     * recordProficiency() enqueues live, re-derived here from a cold row.
+     *
+     * @return array<int, array{type: string, fromLabel: string, fromId: string, toLabel: string, toId: string}>
+     */
+    private static function capabilityProficiencyEdges(string $tenantId, object $row): array
+    {
+        $edges = [];
+
+        $capabilityId = empty($row->assignment_id) ? null : DB::table('hpbrain_capability_assignments')
+            ->where('tenant_id', $tenantId)
+            ->where('id', $row->assignment_id)
+            ->value('capability_id');
+
+        if ($capabilityId !== null) {
+            $edges[] = self::edge('demonstrates', 'CapabilityProficiency', (string) $row->id, 'Capability', (string) $capabilityId);
+        }
+
+        if (! empty($row->evidence_ref)) {
+            $edges[] = self::edge('assessed_with', 'Evidence', (string) $row->evidence_ref, 'CapabilityProficiency', (string) $row->id);
+        }
+
+        return $edges;
+    }
+
+    /**
+     * against_decision / against_recommendation — set only by offline
+     * seed/derive tooling (RiskController::insertRow(), the live write path,
+     * never populates either column); most registered risks carry neither.
+     *
+     * @return array<int, array{type: string, fromLabel: string, fromId: string, toLabel: string, toId: string}>
+     */
+    private static function riskEdges(object $row): array
+    {
+        $edges = [];
+
+        if (! empty($row->decision_id)) {
+            $edges[] = self::edge('against_decision', 'Risk', (string) $row->id, 'Decision', (string) $row->decision_id);
+        }
+
+        if (! empty($row->recommendation_id)) {
+            $edges[] = self::edge('against_recommendation', 'Risk', (string) $row->id, 'Recommendation', (string) $row->recommendation_id);
+        }
+
+        return $edges;
+    }
+
+    /**
+     * ran_via (EsoDefinition -> EsoExecution), decided_execution (Decision ->
+     * EsoExecution), and cited_in_execution (Evidence -> EsoExecution, one per
+     * row of the real hpbrain_eso_execution_evidence join table) — the same
+     * three edges EsoExecutionRepository::insert() / EsoExecutionController::
+     * linkExecutionEvidence() enqueue live, re-derived here from a cold row.
+     *
+     * @return array<int, array{type: string, fromLabel: string, fromId: string, toLabel: string, toId: string}>
+     */
+    private static function esoExecutionEdges(string $tenantId, object $row): array
+    {
+        $edges = [];
+
+        if (! empty($row->eso_id)) {
+            $edges[] = self::edge('ran_via', 'EsoDefinition', (string) $row->eso_id, 'EsoExecution', (string) $row->id);
+        }
+
+        if (! empty($row->decision_id)) {
+            $edges[] = self::edge('decided_execution', 'Decision', (string) $row->decision_id, 'EsoExecution', (string) $row->id);
+        }
+
+        if (Schema::hasTable('hpbrain_eso_execution_evidence')) {
+            $evidenceIds = DB::table('hpbrain_eso_execution_evidence')
+                ->where('tenant_id', $tenantId)
+                ->where('execution_id', $row->id)
+                ->pluck('evidence_id')
+                ->map('strval')
+                ->all();
+
+            foreach ($evidenceIds as $evidenceId) {
+                $edges[] = self::edge('cited_in_execution', 'Evidence', $evidenceId, 'EsoExecution', (string) $row->id);
+            }
+        }
+
+        return $edges;
+    }
+
+    /**
+     * decided_by (-> Recommendation) plus changed_by (-> Person, latest
+     * hpbrain_audit_logs row for this Decision — the same edge
+     * DecisionController::writeAudit() enqueues live).
+     *
+     * @return array<int, array{type: string, fromLabel: string, fromId: string, toLabel: string, toId: string}>
+     */
+    private static function decisionEdges(string $tenantId, object $row): array
+    {
+        $edges = [];
+
+        if (! empty($row->recommendation_id)) {
+            $edges[] = self::edge('decided_by', 'Recommendation', (string) $row->recommendation_id, 'Decision', (string) $row->id);
+        }
+
+        $actorId = DB::table('hpbrain_audit_logs')
+            ->where('tenant_id', $tenantId)
+            ->where('entity_type', 'Decision')
+            ->where('entity_id', $row->id)
+            ->orderByDesc('created_at')
+            ->value('actor_id');
+
+        if ($actorId !== null) {
+            $edges[] = self::edge('changed_by', 'Decision', (string) $row->id, 'Person', (string) $actorId);
+        }
+
+        return $edges;
     }
 
     /**

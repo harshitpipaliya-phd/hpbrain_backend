@@ -626,6 +626,21 @@ final class GraphProjection implements GraphQueryPort
             'Evidence'       => $this->expandEvidence($builder, $tenant, $selfKey, $id),
             'Decision'       => $this->expandDecision($builder, $tenant, $selfKey, $id),
             'Hypothesis'     => $this->expandHypothesis($builder, $tenant, $selfKey, $id),
+            'EsoDefinition'  => $this->expandEsoDefinition($builder, $tenant, $selfKey, $id, $limit),
+            'EsoExecution'   => $this->expandEsoExecution($builder, $tenant, $selfKey, $id),
+            'Outcome'        => $this->expandOutcome($builder, $tenant, $selfKey, $id),
+            'Learning'       => $this->expandLearning($builder, $tenant, $selfKey, $id),
+            'Risk'           => $this->expandRisk($builder, $tenant, $selfKey, $id),
+            'CapabilityProficiency' => $this->expandCapabilityProficiency($builder, $tenant, $selfKey, $id),
+            'KnowledgeAsset' => $this->expandKnowledgeAsset($builder, $tenant, $selfKey, $id),
+            'Policy'         => $this->expandPolicy($builder, $tenant, $selfKey, $id),
+            'Role'           => $this->expandRole($builder, $tenant, $selfKey, $id, $limit),
+            // ImportJob: no case here, deliberately. hpbrain_import_jobs has no
+            // stored column linking back to the Dataset that ran it or the
+            // Signals it created — both facts exist only in memory at
+            // IngestionService::commit() time (and are enqueued correctly
+            // there) — so there is nothing a cold read of this row could
+            // honestly reconstruct on expand.
             default          => [],
         };
     }
@@ -1246,6 +1261,21 @@ final class GraphProjection implements GraphQueryPort
             }
         }
 
+        // Reverse lookup: any Risk raised against this recommendation.
+        $riskIds = DB::table('hpbrain_risks')
+            ->where('tenant_id', $tenant)
+            ->where('recommendation_id', $id)
+            ->pluck('id');
+
+        foreach ($riskIds as $riskId) {
+            $key = $this->ensureNode($builder, $tenant, 'Risk', (string) $riskId);
+            $builder->edge($selfKey, $key, 'against_recommendation');
+
+            if ($key !== null) {
+                $out[] = ['key' => $key, 'label' => 'Risk', 'id' => (string) $riskId];
+            }
+        }
+
         return $out;
     }
 
@@ -1258,7 +1288,7 @@ final class GraphProjection implements GraphQueryPort
             ->where('tenant_id', $tenant)
             ->where('capability_id', $id)
             ->limit($limit)
-            ->get(['target_type', 'target_id', 'status']);
+            ->get(['id', 'target_type', 'target_id', 'status']);
 
         foreach ($rows as $row) {
             $label = (string) $row->target_type === 'Person' ? 'Person' : 'Department';
@@ -1267,6 +1297,43 @@ final class GraphProjection implements GraphQueryPort
 
             if ($key !== null) {
                 $out[] = ['key' => $key, 'label' => $label, 'id' => (string) $row->target_id];
+            }
+
+            // Proficiency readings against this assignment demonstrate this capability.
+            foreach (DB::table('hpbrain_capability_proficiency')
+                ->where('tenant_id', $tenant)->where('assignment_id', $row->id)
+                ->limit($limit)->pluck('id') as $proficiencyId) {
+                $pKey = $this->ensureNode($builder, $tenant, 'CapabilityProficiency', (string) $proficiencyId);
+                $builder->edge($pKey, $selfKey, 'demonstrates');
+
+                if ($pKey !== null) {
+                    $out[] = ['key' => $pKey, 'label' => 'CapabilityProficiency', 'id' => (string) $proficiencyId];
+                }
+            }
+        }
+
+        // Knowledge assets that document this capability (related_capability_ids
+        // is a JSON array of ids — never populated by the live store() endpoint,
+        // only by an offline fixture, so this is usually empty, honestly).
+        foreach (DB::table('hpbrain_knowledge_assets')->where('tenant_id', $tenant)
+            ->whereJsonContains('related_capability_ids', $id)
+            ->limit($limit)->pluck('id') as $assetId) {
+            $key = $this->ensureNode($builder, $tenant, 'KnowledgeAsset', (string) $assetId);
+            $builder->edge($key, $selfKey, 'documents');
+
+            if ($key !== null) {
+                $out[] = ['key' => $key, 'label' => 'KnowledgeAsset', 'id' => (string) $assetId];
+            }
+        }
+
+        // Tasks this capability breaks down into.
+        foreach (DB::table('hpbrain_capability_tasks')->where('tenant_id', $tenant)->where('capability_id', $id)
+            ->limit($limit)->pluck('id') as $taskId) {
+            $key = $this->ensureNode($builder, $tenant, 'CapabilityTask', (string) $taskId);
+            $builder->edge($selfKey, $key, 'breaks_down_into');
+
+            if ($key !== null) {
+                $out[] = ['key' => $key, 'label' => 'CapabilityTask', 'id' => (string) $taskId];
             }
         }
 
@@ -1291,16 +1358,54 @@ final class GraphProjection implements GraphQueryPort
     /** @return array<int, array{key: string, label: string, id: string}> */
     private function expandDecision(GraphBuilder $builder, string $tenant, string $selfKey, string $id): array
     {
+        $out = [];
+
         $recommendationId = DB::table('hpbrain_decisions')->where('tenant_id', $tenant)->where('id', $id)->value('recommendation_id');
 
-        if ($recommendationId === null) {
-            return [];
+        if ($recommendationId !== null) {
+            $key = $this->ensureNode($builder, $tenant, 'Recommendation', (string) $recommendationId);
+            $builder->edge($key, $selfKey, 'decided_by');
+
+            if ($key !== null) {
+                $out[] = ['key' => $key, 'label' => 'Recommendation', 'id' => (string) $recommendationId];
+            }
         }
 
-        $key = $this->ensureNode($builder, $tenant, 'Recommendation', (string) $recommendationId);
-        $builder->edge($key, $selfKey, 'decided_by');
+        // Reverse lookup: any Risk raised against this decision (Risk ->
+        // against_decision -> Decision, enqueued by RiskController::insertRow()).
+        $riskIds = DB::table('hpbrain_risks')
+            ->where('tenant_id', $tenant)
+            ->where('decision_id', $id)
+            ->pluck('id');
 
-        return $key === null ? [] : [['key' => $key, 'label' => 'Recommendation', 'id' => (string) $recommendationId]];
+        foreach ($riskIds as $riskId) {
+            $key = $this->ensureNode($builder, $tenant, 'Risk', (string) $riskId);
+            $builder->edge($selfKey, $key, 'against_decision');
+
+            if ($key !== null) {
+                $out[] = ['key' => $key, 'label' => 'Risk', 'id' => (string) $riskId];
+            }
+        }
+
+        // Who last changed this decision (DecisionController::writeAudit(), the
+        // one entity type with routine real audit coverage).
+        $actorId = DB::table('hpbrain_audit_logs')
+            ->where('tenant_id', $tenant)
+            ->where('entity_type', 'Decision')
+            ->where('entity_id', $id)
+            ->orderByDesc('created_at')
+            ->value('actor_id');
+
+        if ($actorId !== null) {
+            $key = $this->ensureNode($builder, $tenant, 'Person', (string) $actorId);
+            $builder->edge($selfKey, $key, 'changed_by');
+
+            if ($key !== null) {
+                $out[] = ['key' => $key, 'label' => 'Person', 'id' => (string) $actorId];
+            }
+        }
+
+        return $out;
     }
 
     /** @return array<int, array{key: string, label: string, id: string}> */
@@ -1316,6 +1421,243 @@ final class GraphProjection implements GraphQueryPort
         $builder->edge($key, $selfKey, 'has_hypothesis');
 
         return $key === null ? [] : [['key' => $key, 'label' => 'Case', 'id' => (string) $caseId]];
+    }
+
+    /** @return array<int, array{key: string, label: string, id: string}> */
+    private function expandEsoDefinition(GraphBuilder $builder, string $tenant, string $selfKey, string $id, int $limit): array
+    {
+        $out = [];
+
+        $rows = DB::table('hpbrain_eso_executions')
+            ->where('tenant_id', $tenant)
+            ->where('eso_id', $id)
+            ->limit($limit)
+            ->get(['id']);
+
+        foreach ($rows as $row) {
+            $key = $this->ensureNode($builder, $tenant, 'EsoExecution', (string) $row->id);
+            $builder->edge($selfKey, $key, 'ran_via');
+
+            if ($key !== null) {
+                $out[] = ['key' => $key, 'label' => 'EsoExecution', 'id' => (string) $row->id];
+            }
+        }
+
+        return $out;
+    }
+
+    /** @return array<int, array{key: string, label: string, id: string}> */
+    private function expandEsoExecution(GraphBuilder $builder, string $tenant, string $selfKey, string $id): array
+    {
+        $row = DB::table('hpbrain_eso_executions')->where('tenant_id', $tenant)->where('id', $id)->first(['eso_id', 'decision_id']);
+
+        if ($row === null) {
+            return [];
+        }
+
+        $out = [];
+
+        if (! empty($row->eso_id)) {
+            $key = $this->ensureNode($builder, $tenant, 'EsoDefinition', (string) $row->eso_id);
+            $builder->edge($key, $selfKey, 'ran_via');
+
+            if ($key !== null) {
+                $out[] = ['key' => $key, 'label' => 'EsoDefinition', 'id' => (string) $row->eso_id];
+            }
+        }
+
+        if (! empty($row->decision_id)) {
+            $key = $this->ensureNode($builder, $tenant, 'Decision', (string) $row->decision_id);
+            $builder->edge($key, $selfKey, 'decided_execution');
+
+            if ($key !== null) {
+                $out[] = ['key' => $key, 'label' => 'Decision', 'id' => (string) $row->decision_id];
+            }
+        }
+
+        return $out;
+    }
+
+    /** @return array<int, array{key: string, label: string, id: string}> */
+    private function expandOutcome(GraphBuilder $builder, string $tenant, string $selfKey, string $id): array
+    {
+        $decisionId = DB::table('hpbrain_outcomes')->where('tenant_id', $tenant)->where('id', $id)->value('decision_id');
+
+        if ($decisionId === null) {
+            return [];
+        }
+
+        $key = $this->ensureNode($builder, $tenant, 'Decision', (string) $decisionId);
+        $builder->edge($key, $selfKey, 'resulted_in');
+
+        return $key === null ? [] : [['key' => $key, 'label' => 'Decision', 'id' => (string) $decisionId]];
+    }
+
+    /** @return array<int, array{key: string, label: string, id: string}> */
+    private function expandLearning(GraphBuilder $builder, string $tenant, string $selfKey, string $id): array
+    {
+        $outcomeId = DB::table('hpbrain_learnings')->where('tenant_id', $tenant)->where('id', $id)->value('outcome_id');
+
+        if ($outcomeId === null) {
+            return [];
+        }
+
+        $key = $this->ensureNode($builder, $tenant, 'Outcome', (string) $outcomeId);
+        $builder->edge($key, $selfKey, 'learned_from');
+
+        return $key === null ? [] : [['key' => $key, 'label' => 'Outcome', 'id' => (string) $outcomeId]];
+    }
+
+    /**
+     * A registered risk with neither column set (every risk assessed through
+     * the live app today — see RiskController::insertRow()) expands to
+     * nothing, honestly, rather than a fabricated edge.
+     *
+     * @return array<int, array{key: string, label: string, id: string}>
+     */
+    private function expandRisk(GraphBuilder $builder, string $tenant, string $selfKey, string $id): array
+    {
+        $row = DB::table('hpbrain_risks')->where('tenant_id', $tenant)->where('id', $id)->first(['decision_id', 'recommendation_id']);
+
+        if ($row === null) {
+            return [];
+        }
+
+        $out = [];
+
+        if (! empty($row->decision_id)) {
+            $key = $this->ensureNode($builder, $tenant, 'Decision', (string) $row->decision_id);
+            $builder->edge($selfKey, $key, 'against_decision');
+
+            if ($key !== null) {
+                $out[] = ['key' => $key, 'label' => 'Decision', 'id' => (string) $row->decision_id];
+            }
+        }
+
+        if (! empty($row->recommendation_id)) {
+            $key = $this->ensureNode($builder, $tenant, 'Recommendation', (string) $row->recommendation_id);
+            $builder->edge($selfKey, $key, 'against_recommendation');
+
+            if ($key !== null) {
+                $out[] = ['key' => $key, 'label' => 'Recommendation', 'id' => (string) $row->recommendation_id];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Not every proficiency reading cites evidence — evidence_ref is
+     * nullable, and only recordProficiency() calls that pass one set it.
+     *
+     * @return array<int, array{key: string, label: string, id: string}>
+     */
+    private function expandCapabilityProficiency(GraphBuilder $builder, string $tenant, string $selfKey, string $id): array
+    {
+        $evidenceId = DB::table('hpbrain_capability_proficiency')->where('tenant_id', $tenant)->where('id', $id)->value('evidence_ref');
+
+        if ($evidenceId === null) {
+            return [];
+        }
+
+        $key = $this->ensureNode($builder, $tenant, 'Evidence', (string) $evidenceId);
+        $builder->edge($key, $selfKey, 'assessed_with');
+
+        return $key === null ? [] : [['key' => $key, 'label' => 'Evidence', 'id' => (string) $evidenceId]];
+    }
+
+    /**
+     * documents (-> Capability) and filed_under (-> Department) only ever
+     * fire for a row whose related_capability_ids/department_id were set
+     * out of band (store() never sets either) — see GraphVocabulary's
+     * caveat. authored_by is attempted unconditionally since created_by is
+     * always set, and gracefully resolves to nothing if it isn't a real
+     * Person in this tenant's source.
+     *
+     * @return array<int, array{key: string, label: string, id: string}>
+     */
+    private function expandKnowledgeAsset(GraphBuilder $builder, string $tenant, string $selfKey, string $id): array
+    {
+        $row = DB::table('hpbrain_knowledge_assets')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+        if ($row === null) {
+            return [];
+        }
+
+        $out = [];
+
+        if (! empty($row->created_by)) {
+            $key = $this->ensureNode($builder, $tenant, 'Person', (string) $row->created_by);
+            $builder->edge($selfKey, $key, 'authored_by');
+
+            if ($key !== null) {
+                $out[] = ['key' => $key, 'label' => 'Person', 'id' => (string) $row->created_by];
+            }
+        }
+
+        if (! empty($row->department_id)) {
+            $key = $this->ensureNode($builder, $tenant, 'Department', (string) $row->department_id);
+            $builder->edge($selfKey, $key, 'filed_under');
+
+            if ($key !== null) {
+                $out[] = ['key' => $key, 'label' => 'Department', 'id' => (string) $row->department_id];
+            }
+        }
+
+        $capabilityIds = json_decode((string) ($row->related_capability_ids ?? '[]'), true);
+        $capabilityIds = is_array($capabilityIds) ? array_map('strval', $capabilityIds) : [];
+
+        foreach ($capabilityIds as $capabilityId) {
+            $key = $this->ensureNode($builder, $tenant, 'Capability', $capabilityId);
+            $builder->edge($selfKey, $key, 'documents');
+
+            if ($key !== null) {
+                $out[] = ['key' => $key, 'label' => 'Capability', 'id' => $capabilityId];
+            }
+        }
+
+        return $out;
+    }
+
+    /** @return array<int, array{key: string, label: string, id: string}> */
+    private function expandPolicy(GraphBuilder $builder, string $tenant, string $selfKey, string $id): array
+    {
+        $previousId = DB::table('hpbrain_policies')->where('tenant_id', $tenant)->where('id', $id)->value('previous_version_id');
+
+        if ($previousId === null) {
+            return [];
+        }
+
+        $key = $this->ensureNode($builder, $tenant, 'Policy', (string) $previousId);
+        $builder->edge($selfKey, $key, 'supersedes');
+
+        return $key === null ? [] : [['key' => $key, 'label' => 'Policy', 'id' => (string) $previousId]];
+    }
+
+    /** @return array<int, array{key: string, label: string, id: string}> */
+    private function expandRole(GraphBuilder $builder, string $tenant, string $selfKey, string $id, int $limit): array
+    {
+        $out = [];
+
+        $personIds = DB::table('hpbrain_person_roles')
+            ->where('tenant_id', $tenant)
+            ->where('role_id', $id)
+            ->where(function ($w): void {
+                $w->whereNull('end_date')->orWhere('end_date', '>', now()->format('Y-m-d H:i:s'));
+            })
+            ->limit($limit)
+            ->pluck('person_id');
+
+        foreach ($personIds as $personId) {
+            $key = $this->ensureNode($builder, $tenant, 'Person', (string) $personId);
+            $builder->edge($key, $selfKey, 'assigned_role');
+
+            if ($key !== null) {
+                $out[] = ['key' => $key, 'label' => 'Person', 'id' => (string) $personId];
+            }
+        }
+
+        return $out;
     }
 
     /* ════════════════════════════════════════════════════════════ detail ══ */
@@ -1571,6 +1913,160 @@ final class GraphProjection implements GraphQueryPort
                 $push('Confidence', $row->confidence === null ? null : (float) $row->confidence);
                 $push('Approved by', $row->approved_by);
                 $push('Decided', $row->created_date);
+                break;
+
+            case 'EsoDefinition':
+                $row = DB::table('hpbrain_eso_definitions')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                if ($row === null) {
+                    break;
+                }
+
+                $push('Name', $row->name);
+                $push('ESO code', $row->eso_code);
+                $push('Objective', $row->objective);
+                $push('Status', $row->status);
+                $push('Trust level', $row->trust_level);
+                $push('Version', $row->version);
+                break;
+
+            case 'EsoExecution':
+                $row = DB::table('hpbrain_eso_executions')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                if ($row === null) {
+                    break;
+                }
+
+                $push('Status', $row->status);
+                $push('Executor type', $row->executor_type);
+                $push('Executed by', $row->executed_by);
+                $push('Started', $row->started_date);
+                $push('Completed', $row->completed_date);
+                break;
+
+            case 'Outcome':
+                $row = DB::table('hpbrain_outcomes')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                if ($row === null) {
+                    break;
+                }
+
+                $push('Result', $row->result);
+                $push('Confidence', $row->confidence === null ? null : (float) $row->confidence);
+                $push('Feedback', $row->feedback);
+                $push('Recorded', $row->created_date);
+                break;
+
+            case 'Learning':
+                $row = DB::table('hpbrain_learnings')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                if ($row === null) {
+                    break;
+                }
+
+                $push('Pattern', $row->pattern);
+                $push('Description', $row->description);
+                $push('Reusable', (bool) $row->reusable);
+                $push('Confidence', $row->confidence === null ? null : (float) $row->confidence);
+                break;
+
+            case 'Risk':
+                $row = DB::table('hpbrain_risks')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                if ($row === null) {
+                    break;
+                }
+
+                $push('Category', $row->category);
+                $push('Impact', $row->impact);
+                $push('Probability', $row->probability === null ? null : (float) $row->probability);
+                $push('Score', $row->score === null ? null : (float) $row->score);
+                $push('Status', $row->status);
+                $push('Mitigation', $row->mitigation);
+                break;
+
+            case 'CapabilityProficiency':
+                $row = DB::table('hpbrain_capability_proficiency')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                if ($row === null) {
+                    break;
+                }
+
+                $push('State', $row->capability_state);
+                $push('Assessed by', $row->assessed_by);
+                $push('Assessed', $row->assessed_date);
+                $push('Evidence confidence', $row->evidence_confidence === null ? null : (float) $row->evidence_confidence);
+                $push('State source', $row->state_source);
+                break;
+
+            case 'CapabilityTask':
+                $row = DB::table('hpbrain_capability_tasks')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                if ($row === null) {
+                    break;
+                }
+
+                $push('Name', $row->name);
+                $push('Description', $row->description);
+                $push('Evidence required', (bool) $row->evidence_required);
+                break;
+
+            case 'KnowledgeAsset':
+                $row = DB::table('hpbrain_knowledge_assets')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                if ($row === null) {
+                    break;
+                }
+
+                $push('Title', $row->title);
+                $push('Category', $row->category);
+                $push('Confidence', $row->confidence === null ? null : (float) $row->confidence);
+                $push('Reuse count', (int) $row->reuse_count);
+                $push('Status', $row->status);
+                break;
+
+            case 'Policy':
+                $row = DB::table('hpbrain_policies')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                if ($row === null) {
+                    break;
+                }
+
+                $push('Name', $row->name);
+                $push('Scope', $row->scope);
+                $push('Policy type', $row->policy_type);
+                $push('Version', $row->version);
+                $push('Status', $row->status);
+                break;
+
+            case 'Role':
+                $row = DB::table('hpbrain_roles')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                if ($row === null) {
+                    break;
+                }
+
+                $push('Name', $row->name);
+                $push('Description', $row->description);
+                $push('Category', $row->category);
+                $push('Status', $row->status);
+                break;
+
+            case 'ImportJob':
+                $row = DB::table('hpbrain_import_jobs')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                if ($row === null) {
+                    break;
+                }
+
+                $push('Import type', $row->import_type);
+                $push('Entity type', $row->entity_type);
+                $push('Status', $row->status);
+                $push('Total rows', (int) $row->total_rows);
+                $push('Success count', (int) $row->success_count);
+                $push('Error count', (int) $row->error_count);
+                $push('Started by', $row->started_by);
+                $push('Completed', $row->completed_date);
                 break;
 
             case 'Capability':
@@ -1843,6 +2339,18 @@ final class GraphProjection implements GraphQueryPort
             'Capability'     => ['hpbrain_capabilities', 'name', true],
             'Evidence'       => ['hpbrain_evidence', 'source', false],
             'Decision'       => ['hpbrain_decisions', 'rationale', false],
+            // Phase 1-6 KG expansion — same generic loop, same discipline: only
+            // labels with a genuine single free-text column searched by default.
+            // EsoExecution/Outcome/CapabilityProficiency/ImportJob have no such
+            // column (a status/state value isn't a name), so they are reached
+            // via expand() from their parent entity instead, not search.
+            'EsoDefinition'  => ['hpbrain_eso_definitions', 'name', true],
+            'Learning'       => ['hpbrain_learnings', 'pattern', true],
+            'Risk'           => ['hpbrain_risks', 'category', false],
+            'CapabilityTask' => ['hpbrain_capability_tasks', 'name', true],
+            'KnowledgeAsset' => ['hpbrain_knowledge_assets', 'title', true],
+            'Policy'         => ['hpbrain_policies', 'name', true],
+            'Role'           => ['hpbrain_roles', 'name', true],
         ];
 
         $counts = $this->loopCounts($tenant);
@@ -2170,6 +2678,37 @@ final class GraphProjection implements GraphQueryPort
      * Returns null when the row does not exist FOR THIS TENANT — which is also
      * what makes a hand-edited node id harmless.
      */
+    /**
+     * Phase 6 KG expansion — Event Bus, modelled as provenance properties on
+     * an existing node rather than a new standalone label: hpbrain_event_store
+     * already describes facts ABOUT a Signal/Case/Decision that already has a
+     * node, not an independent thing of its own (its entity_type/entity_id
+     * point straight at the already-synced vocabulary). Empty when no event
+     * is on record for this entity, which most rows will be — eventing only
+     * covers what the live pipeline actually publishes through, not every
+     * write path.
+     *
+     * @return array<string, mixed>
+     */
+    private function eventProvenance(string $tenant, string $label, string $id): array
+    {
+        $event = DB::table('hpbrain_event_store')
+            ->where('tenant_id', $tenant)
+            ->where('entity_type', $label)
+            ->where('entity_id', $id)
+            ->orderByDesc('created_at')
+            ->first(['id', 'retry_count']);
+
+        if ($event === null) {
+            return [];
+        }
+
+        return [
+            'raisedByEventId' => (string) $event->id,
+            'eventRetryCount' => (int) $event->retry_count,
+        ];
+    }
+
     private function ensureNode(GraphBuilder $builder, string $tenant, string $label, string $id): ?string
     {
         $key = GraphBuilder::key($label, $id);
@@ -2252,7 +2791,7 @@ final class GraphProjection implements GraphQueryPort
                         'source'         => $row->source,
                         'externalRef'    => $metadata['externalRef'] ?? null,
                         'createdDate'    => $row->created_date,
-                    ],
+                    ] + $this->eventProvenance($tenant, 'Signal', $id),
                     true,
                     null,
                     'signals',
@@ -2299,7 +2838,7 @@ final class GraphProjection implements GraphQueryPort
                     'status'      => $row->status,
                     'description' => $row->description,
                     'createdDate' => $row->created_date,
-                ], true, null, 'deliberation');
+                ] + $this->eventProvenance($tenant, 'Case', $id), true, null, 'deliberation');
 
             case 'Hypothesis':
                 $row = DB::table('hpbrain_hypotheses')->where('tenant_id', $tenant)->where('id', $id)->first();
@@ -2321,7 +2860,107 @@ final class GraphProjection implements GraphQueryPort
                     'status'       => $row->status,
                     'executorType' => $row->executor_type,
                     'decidedBy'    => $row->decided_by,
-                ], true, null, 'decisionintel');
+                ] + $this->eventProvenance($tenant, 'Decision', $id), true, null, 'decisionintel');
+
+            case 'EsoDefinition':
+                $row = DB::table('hpbrain_eso_definitions')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                return $row === null ? null : $builder->node('EsoDefinition', $id, (string) $row->name, 'ESO · '.$row->status, [
+                    'esoCode'   => $row->eso_code,
+                    'status'    => $row->status,
+                    'objective' => $row->objective,
+                ], true, null, 'esolibrary');
+
+            case 'EsoExecution':
+                $row = DB::table('hpbrain_eso_executions')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                return $row === null ? null : $builder->node('EsoExecution', $id, 'Execution · '.$row->status, 'ESO execution', [
+                    'status'       => $row->status,
+                    'executorType' => $row->executor_type,
+                    'startedDate'  => $row->started_date,
+                ], true, null, 'executions');
+
+            case 'Outcome':
+                $row = DB::table('hpbrain_outcomes')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                return $row === null ? null : $builder->node('Outcome', $id, 'Outcome · '.$row->result, null, [
+                    'result'     => $row->result,
+                    'confidence' => $row->confidence === null ? null : (float) $row->confidence,
+                ], true, null, 'executions');
+
+            case 'Learning':
+                $row = DB::table('hpbrain_learnings')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                return $row === null ? null : $builder->node('Learning', $id, $this->truncateText((string) $row->pattern, 80), 'Learning', [
+                    'reusable'   => (bool) $row->reusable,
+                    'confidence' => $row->confidence === null ? null : (float) $row->confidence,
+                ], true, null, 'workspace');
+
+            case 'Risk':
+                $row = DB::table('hpbrain_risks')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                // hpbrain_risks has no title/description column (confirmed against the live
+                // schema, DESCRIBE hpbrain_risks) — category + impact is the real, stored
+                // identity of a risk row, not a fabricated headline.
+                return $row === null ? null : $builder->node(
+                    'Risk', $id, ucfirst((string) $row->category).' risk · '.$row->impact.' impact',
+                    'Risk · '.$row->status,
+                    [
+                        'category' => $row->category,
+                        'score'    => $row->score === null ? null : (float) $row->score,
+                        'status'   => $row->status,
+                    ], true, null, 'analytics');
+
+            case 'CapabilityProficiency':
+                $row = DB::table('hpbrain_capability_proficiency')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                return $row === null ? null : $builder->node(
+                    'CapabilityProficiency', $id, 'Proficiency · '.($row->capability_state ?: 'Unknown'),
+                    $row->assessed_date, [
+                        'capabilityState' => $row->capability_state,
+                        'assessedDate'    => $row->assessed_date,
+                    ], true, null, 'kasbaexplorer');
+
+            case 'CapabilityTask':
+                $row = DB::table('hpbrain_capability_tasks')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                return $row === null ? null : $builder->node('CapabilityTask', $id, (string) $row->name, 'Capability task', [
+                    'evidenceRequired' => (bool) $row->evidence_required,
+                ], true, null, 'kasbaexplorer');
+
+            case 'ImportJob':
+                $row = DB::table('hpbrain_import_jobs')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                return $row === null ? null : $builder->node('ImportJob', $id, ucfirst((string) $row->import_type).' import · '.$row->status, $row->entity_type, [
+                    'importType' => $row->import_type,
+                    'entityType' => $row->entity_type,
+                    'status'     => $row->status,
+                ], true, null, 'integrations');
+
+            case 'KnowledgeAsset':
+                $row = DB::table('hpbrain_knowledge_assets')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                return $row === null ? null : $builder->node('KnowledgeAsset', $id, (string) $row->title, 'Knowledge asset · '.$row->status, [
+                    'category' => $row->category,
+                    'status'   => $row->status,
+                ], true, null, 'knowledgelibrary');
+
+            case 'Policy':
+                $row = DB::table('hpbrain_policies')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                return $row === null ? null : $builder->node('Policy', $id, (string) $row->name, 'Policy v'.$row->version.' · '.$row->status, [
+                    'policyType' => $row->policy_type,
+                    'version'    => $row->version,
+                    'status'     => $row->status,
+                ], true, null, 'policies');
+
+            case 'Role':
+                $row = DB::table('hpbrain_roles')->where('tenant_id', $tenant)->where('id', $id)->first();
+
+                return $row === null ? null : $builder->node('Role', $id, (string) $row->name, 'Role · '.$row->status, [
+                    'category' => $row->category,
+                    'status'   => $row->status,
+                ], true, null, 'rbac');
 
             case 'Capability':
                 $row = DB::table('hpbrain_capabilities')->where('tenant_id', $tenant)->where('id', $id)->first();
@@ -3326,6 +3965,9 @@ final class GraphProjection implements GraphQueryPort
         $tables = [
             'hpbrain_signals', 'hpbrain_evidence', 'hpbrain_cases',
             'hpbrain_recommendations', 'hpbrain_decisions', 'hpbrain_capabilities',
+            // Phase 1-6 KG expansion — searchable new entity types (see search()'s $loop array).
+            'hpbrain_eso_definitions', 'hpbrain_learnings', 'hpbrain_risks',
+            'hpbrain_capability_tasks', 'hpbrain_knowledge_assets', 'hpbrain_policies', 'hpbrain_roles',
         ];
 
         $parts = [];
