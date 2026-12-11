@@ -184,6 +184,57 @@ return [
      | operation. A threshold that fires on everything trains people to ignore
      | the screen.
      */
+    /*
+     * Universal SQL Database Connector.
+     *
+     * SECURE BY DEFAULT: private/loopback/link-local/metadata destinations are
+     * refused. A customer database on a private network is reached through
+     * `allowed_cidrs` / `allowed_hosts` (operator-controlled, env-driven), never
+     * through a request field. See docs/DATABASE-CONNECTOR.md.
+     */
+    // Google Drive connector. Inert until an OAuth client (Web application type)
+    // is supplied — entered by an admin in the app (stored encrypted, per
+    // organization), or, optionally, set here for the whole server.
+    // The connector asks for READ-ONLY Drive access and nothing else.
+    'google_drive' => [
+        'client_id'       => env('GOOGLE_DRIVE_CLIENT_ID'),
+        'client_secret'   => env('GOOGLE_DRIVE_CLIENT_SECRET'),
+        // Optional override. Normally empty: the address the browser used to reach
+        // this API is used, and the Drive screen shows it to be registered in Google.
+        'redirect_uri'    => env('GOOGLE_DRIVE_REDIRECT_URI'),
+        // Where the browser lands after Google sends the user back.
+        'frontend_url'    => env('GOOGLE_DRIVE_FRONTEND_URL', env('CORS_ORIGIN', 'http://localhost:5173')),
+        'scope'           => 'https://www.googleapis.com/auth/drive.readonly',
+        'max_files'       => 2000,
+        'max_folder_depth' => 3,
+        'text_excerpt_chars' => 4000,
+        'state_ttl_seconds' => 600,
+    ],
+
+    'db_connector' => [
+        // Native drivers the connector may use. A driver is only OFFERED when its
+        // PDO extension is also loaded on this server.
+        'drivers'            => ['mysql', 'mariadb', 'pgsql', 'sqlsrv', 'sqlite'],
+        // Operator allowlists for private-network customer databases.
+        'allowed_cidrs'      => array_values(array_filter(array_map('trim', explode(',', (string) env('DB_CONNECTOR_ALLOWED_CIDRS', ''))))),
+        'allowed_hosts'      => array_values(array_filter(array_map('trim', explode(',', (string) env('DB_CONNECTOR_ALLOWED_HOSTS', ''))))),
+        'allow_loopback'     => (bool) env('DB_CONNECTOR_ALLOW_LOOPBACK', false),
+        'pin_resolved_ip'    => true,
+        'blocked_ports'      => [22, 23, 25, 53, 80, 110, 111, 135, 139, 143, 445, 465, 587, 993, 995],
+        // SQLite is a LOCAL FILE, so it is a file-read primitive. Disabled unless
+        // the operator names a directory; only files inside it may be opened.
+        'sqlite_base_path'   => env('DB_CONNECTOR_SQLITE_PATH'),
+        'connect_timeout'    => 8,
+        'query_timeout_ms'   => 15000,
+        'discovery_max_tables'  => 2000,
+        'discovery_max_columns' => 500,
+        'org_discovery_limit'   => 100,
+        'preview_sample_rows'   => 5,
+        'page_size'             => 1000,
+        'max_rows_per_table'    => 200000,
+        'sync_interval_minutes' => 60,
+    ],
+
     'operational_signals' => [
         // Complaints: hours before a resolution counts as a breach, and the
         // minimum number of breaches worth raising a signal about.

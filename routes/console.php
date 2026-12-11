@@ -145,3 +145,12 @@ Schedule::command('graph:reconcile')
     ->dailyAt('03:30')
     ->withoutOverlapping()
     ->runInBackground();
+
+
+// SQL Database Connector — recurring syncs for connections whose mapping is
+// approved AND whose owner switched scheduling on. Queues one RunDatabaseSyncJob
+// per due connection; an in-flight run blocks a second (see DbSyncRunRepository).
+Schedule::command('dbconnector:sync-due')
+    ->hourly()
+    ->withoutOverlapping()
+    ->runInBackground();

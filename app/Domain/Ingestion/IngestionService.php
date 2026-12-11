@@ -855,7 +855,12 @@ final class IngestionService
      */
     private function commitDataset(string $jobId, IngestionBatch $batch, FieldMap $map, array $source): array
     {
-        if (! $map->has('external_ref') || ! $map->has('measure') || ! $map->has('subject_ref')) {
+        // A source may declare `measure_optional` (the SQL Database Connector
+        // does, for entity tables such as students that carry no numeric
+        // measure). Every other dataset keeps the original three-field rule.
+        $measureOptional = in_array($batch->sourceType, ['sql_connector', 'google_drive'], true) && ($source['config']['measure_optional'] ?? false) === true;
+
+        if (! $map->has('external_ref') || ! $map->has('subject_ref') || (! $measureOptional && ! $map->has('measure'))) {
             throw new \InvalidArgumentException(
                 'Dataset field map must bind "external_ref", "measure", and "subject_ref" before commit.'
             );
@@ -863,6 +868,11 @@ final class IngestionService
 
         $tenantId = $batch->tenantId;
         $config = $source['config'];
+        // `upsert` lets a connector apply source corrections (an updated row in
+        // the customer's database). Without it the long-standing rule stands:
+        // the first stored value wins and a changed re-import is only logged.
+        $upsert = in_array($batch->sourceType, ['sql_connector', 'google_drive'], true) && ($config['sync_mode'] ?? null) === 'upsert';
+        $updated = 0;
         $dataset = (string) ($config['dataset'] ?? $batch->sourceKey);
         $unit = (string) ($config['measure_unit'] ?? '');
         $now = $this->timestamp();
@@ -921,7 +931,7 @@ final class IngestionService
                 $subjectRef = $map->value($row, 'subject_ref');
                 $metric = $this->decimal($map->value($row, 'measure'));
 
-                if ($subjectRef === null || $metric === null) {
+                if ($subjectRef === null || ($metric === null && ! $measureOptional)) {
                     $this->log($tenantId, $jobId, $rowNumber, 'skipped', null, 'Dataset row has no mapped subject_ref or measure.');
                     $skipped++;
                     continue;
@@ -1047,6 +1057,22 @@ final class IngestionService
                             continue;
                         }
 
+                        if ($upsert) {
+                            // Apply the source's correction in place. Provenance
+                            // (id, import job, created_date) is preserved; the
+                            // business columns and hash move to the new values.
+                            $change = $record;
+                            unset($change['id'], $change['created_date'], $change['tenant_id'], $change['dataset'], $change['natural_key']);
+                            DB::table('hpbrain_operational_records')
+                                ->where('tenant_id', $tenantId)
+                                ->where('dataset', $dataset)
+                                ->where('natural_key', $record['natural_key'])
+                                ->update($change);
+                            $updated++;
+
+                            continue;
+                        }
+
                         $conflicting++;
 
                         $this->log(
@@ -1124,6 +1150,7 @@ final class IngestionService
             'success'    => $success,
             'errors'     => $errors,
             'skipped'    => $skipped,
+            'updated'    => $updated,
             'signal_ids' => [],
         ];
     }
