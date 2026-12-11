@@ -47,7 +47,15 @@ final class DepartmentRosterReader
         try {
             $person = $this->resolver->resolve($tenant, 'Person');
             $unit = $this->resolver->resolve($tenant, 'OrganizationUnit');
-        } catch (\Throwable) {
+        } catch (\App\Domain\Universal\UnsupportedEntityException) {
+            // Unmapped tenant: an honest "no roster", not a failure.
+            return [];
+        } catch (\Throwable $e) {
+            // A real failure (DB down, malformed mapping) must not look like an
+            // empty roster in the logs. Tenant id and class only; never the
+            // message, which can carry connection detail.
+            \Illuminate\Support\Facades\Log::warning('department roster unavailable', ['tenant' => $tenant, 'error' => $e::class]);
+
             return [];
         }
 

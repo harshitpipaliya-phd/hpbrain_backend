@@ -32,7 +32,11 @@ final class PersonAttachmentService
     {
         try {
             $source = $this->resolver->resolve($tenantId, 'Person');
-        } catch (Throwable) {
+        } catch (Throwable $e) {
+            if (! $e instanceof \App\Domain\Universal\UnsupportedEntityException) {
+                \Illuminate\Support\Facades\Log::warning('person attachment rules unavailable', ['tenant' => $tenantId, 'error' => $e::class]);
+            }
+
             return ['available' => false, 'rules' => [], 'matched' => [], 'records' => 0, 'datasets' => []];
         }
 

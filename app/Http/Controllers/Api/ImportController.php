@@ -41,8 +41,14 @@ final class ImportController extends Controller
             'entity_type'=> ['required', 'string'],
         ]);
 
+        $path = $this->confinedPath($request);
+
+        if ($path === null) {
+            return response()->json(['valid' => false, 'errors' => ['File not found']]);
+        }
+
         $result = app(\App\Services\ImportEngine::class)->validateFile(
-            $request->input('file_path'),
+            $path,
             $request->input('entity_type')
         );
 
@@ -59,7 +65,13 @@ final class ImportController extends Controller
         $tenantId = $this->tenantId($request);
         $orgId = $request->input('org_id', '');
 
-        $result = app(\App\Services\ImportEngine::class)->previewImport($tenantId, $orgId, $request->input('file_path'), $request->input('entity_type'));
+        $path = $this->confinedPath($request);
+
+        if ($path === null) {
+            return response()->json(['valid' => false, 'errors' => ['File not found']]);
+        }
+
+        $result = app(\App\Services\ImportEngine::class)->previewImport($tenantId, $orgId, $path, $request->input('entity_type'));
 
         return response()->json($result);
     }
@@ -97,9 +109,13 @@ final class ImportController extends Controller
 
     public function process(Request $request, string $tenantId, string $id): JsonResponse
     {
-        $results = app(\App\Services\ImportEngine::class)->processImport($id);
-
-        return response()->json($results);
+        // This legacy endpoint has no persisted row source or field mapping to
+        // process. Returning a completed result here would falsely report that
+        // customer data was imported. Use the ingestion preview/commit flow.
+        return response()->json([
+            'error' => 'import_processing_unavailable',
+            'message' => 'This import endpoint cannot process stored rows. Upload and commit the source through the ingestion API.',
+        ], 410);
     }
 
     public function rollback(Request $request, string $tenantId, string $id): JsonResponse
@@ -114,8 +130,32 @@ final class ImportController extends Controller
 
     public function logs(Request $request, string $tenantId, string $id): JsonResponse
     {
-        $logs = app(\App\Services\ImportEngine::class)->getImportLogs($id);
+        $logs = app(\App\Services\ImportEngine::class)->getImportLogs($id, $this->tenantId($request));
 
         return response()->json($logs);
+    }
+
+    /**
+     * Resolve the client-supplied file_path to a real file inside THIS tenant's
+     * own upload directory, or null.
+     *
+     * file_path used to be handed straight to fopen(): any caller holding
+     * settings.manage could read any server-side .csv/.xlsx, including another
+     * tenant's uploads under ingestion/<tenant>/. The tenant here is the
+     * token's, never the request's.
+     */
+    private function confinedPath(Request $request): ?string
+    {
+        $root = realpath(\Illuminate\Support\Facades\Storage::disk('local')->path('ingestion/'.$this->tenantId($request)));
+        $real = realpath((string) $request->input('file_path'));
+
+        if ($root === false || $real === false) {
+            return null;
+        }
+
+        $root = rtrim(str_replace('\\', '/', $root), '/').'/';
+        $real = str_replace('\\', '/', $real);
+
+        return str_starts_with($real, $root) ? $real : null;
     }
 }

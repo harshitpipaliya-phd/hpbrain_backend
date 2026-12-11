@@ -456,7 +456,11 @@ final class PersonController extends Controller
 
         try {
             $profile = $this->resolver->resolve($person->tenantId, 'PersonProfile');
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            if (! $e instanceof \App\Domain\Universal\UnsupportedEntityException) {
+                \Illuminate\Support\Facades\Log::warning('person profile lookup unavailable', ['tenant' => $person->tenantId, 'error' => $e::class]);
+            }
+
             return [];
         }
 

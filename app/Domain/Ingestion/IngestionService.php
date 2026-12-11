@@ -1085,19 +1085,31 @@ final class IngestionService
                         );
                     }
 
+                    $inserted = 0;
+                    $insertedIds = [];
+
                     if ($fresh !== []) {
                         // insertOrIgnore, not insert: two workers racing the
                         // same file must not turn a lost race into a failure.
-                        DB::table('hpbrain_operational_records')->insertOrIgnore($fresh);
+                        $inserted = DB::table('hpbrain_operational_records')->insertOrIgnore($fresh);
+                        $insertedIds = DB::table('hpbrain_operational_records')
+                            ->where('tenant_id', $tenantId)
+                            ->where('import_job_id', $jobId)
+                            ->whereIn('id', array_column($fresh, 'id'))
+                            ->pluck('id')
+                            ->all();
                     }
 
-                    $success += count($fresh);
+                    // `fresh` is what this chunk offered. INSERT IGNORE can
+                    // lose a race to the unique natural key, so only the
+                    // affected-row count is a successful insert count.
+                    $success += $inserted;
                     $skipped += $unchanged + $conflicting;
 
                     // Only rows actually inserted belong in the rollback
                     // manifest. Listing an id that was already there would make
                     // a rollback delete a record this run did not create.
-                    array_splice($created, -count($records), count($records), array_column($fresh, 'id'));
+                    array_splice($created, -count($records), count($records), $insertedIds);
                 } catch (\Throwable $e) {
                     $errors += count($records);
                     array_splice($created, -count($records));

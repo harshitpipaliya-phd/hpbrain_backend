@@ -174,57 +174,6 @@ final class ImportEngine
         return $job;
     }
 
-    public function processImport(string $jobId): array
-    {
-        $job = $this->jobRepository->find('platform', $jobId);
-
-        if (!$job) {
-            return ['status' => 'error', 'message' => 'Job not found'];
-        }
-
-        $this->jobRepository->update($job['tenant_id'], $jobId, ['status' => 'processing']);
-
-        $results = [
-            'success'   => 0,
-            'errors'    => 0,
-            'duplicates'=> 0,
-            'logs'      => [],
-        ];
-
-        $now = (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format('Y-m-d H:i:s');
-
-        for ($i = 0; $i < $job['total_rows']; $i++) {
-            try {
-                $this->jobRepository->update($job['tenant_id'], $jobId, [
-                    'processed_rows' => $i + 1,
-                ]);
-
-                $results['success']++;
-            } catch (\Throwable $e) {
-                $this->logRepository->create($job['tenant_id'], [
-                    'import_job_id' => $jobId,
-                    'row_number'    => $i + 1,
-                    'action'        => 'error',
-                    'entity_type'   => $job['entity_type'],
-                    'error_message' => $e->getMessage(),
-                    'created_date'  => $now,
-                ]);
-
-                $results['errors']++;
-            }
-        }
-
-        $this->jobRepository->update($job['tenant_id'], $jobId, [
-            'status'         => 'completed',
-            'success_count'  => $results['success'],
-            'error_count'    => $results['errors'],
-            'duplicate_count'=> $results['duplicates'],
-            'completed_date' => $now,
-        ]);
-
-        return $results;
-    }
-
     /**
      * Undo an import by deleting the rows it created.
      *
@@ -289,9 +238,11 @@ final class ImportEngine
         return true;
     }
 
-    public function getImportLogs(string $jobId): array
+    public function getImportLogs(string $jobId, string $tenantId = 'platform'): array
     {
-        $job = $this->jobRepository->find('platform', $jobId);
+        // The controller passes the token's tenant. The 'platform' default
+        // preserves the old signature but can never match a real tenant's job.
+        $job = $this->jobRepository->find($tenantId, $jobId);
 
         if (!$job) {
             return [];
