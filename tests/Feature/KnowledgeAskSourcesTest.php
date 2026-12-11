@@ -19,6 +19,14 @@ use Tests\TestCase;
  * `ok`/`ok_no_evidence` branches (unlike KnowledgeAskGraphGroundingTest, which
  * runs with AI_PROVIDER="" and only ever observes `ai_not_configured`) by
  * binding a fake AiProvider, the same way CoachVerbTest/AiGatewayQuotaTest do.
+ *
+ * Shared Evidence Contract follow-up — `sources` now reflects what the model
+ * actually cited (EvidenceCitationBuilder, wrapping GroundedClaims), not
+ * everything retrieved. The default fake model below echoes back every id it
+ * was shown in RETRIEVED CONTEXT as `evidenceRefs`, so the pre-existing
+ * "one source per document found" intent still holds for a model that cites
+ * honestly; test_a_fabricated_citation_is_dropped_not_substituted below
+ * covers the new, deliberately-changed behaviour for one that does not.
  */
 final class KnowledgeAskSourcesTest extends TestCase
 {
@@ -45,7 +53,16 @@ final class KnowledgeAskSourcesTest extends TestCase
         ])];
     }
 
-    /** Same device KnowledgeAskGraphGroundingTest/CoachVerbTest use: `brain.ai.provider` is '' under phpunit, so AiGateway::isConfigured() is false until a named provider is bound. */
+    /**
+     * Same device KnowledgeAskGraphGroundingTest/CoachVerbTest use:
+     * `brain.ai.provider` is '' under phpunit, so AiGateway::isConfigured()
+     * is false until a named provider is bound.
+     *
+     * $answerJson may already carry its own `evidenceRefs` (for a test that
+     * wants to control citation behaviour explicitly, e.g. a fabricated id);
+     * otherwise every id shown in RETRIEVED CONTEXT is echoed back, so a
+     * model that cites honestly still cites everything it was given.
+     */
     private function withModel(string $answerJson): void
     {
         config(['brain.ai.provider' => 'test-provider']);
@@ -58,6 +75,15 @@ final class KnowledgeAskSourcesTest extends TestCase
 
             public function complete(AiRequest $request): AiResponse
             {
+                $decoded = json_decode($this->body, true);
+
+                if (is_array($decoded) && ! isset($decoded['evidenceRefs'])) {
+                    preg_match_all('/\[\S+ ([^\]]+)\]/', $request->userPrompt, $matches);
+                    $decoded['evidenceRefs'] = array_values(array_unique($matches[1] ?? []));
+
+                    return new AiResponse(content: (string) json_encode($decoded), model: 'test-model-1');
+                }
+
                 return new AiResponse(content: $this->body, model: 'test-model-1');
             }
         });
@@ -117,5 +143,40 @@ final class KnowledgeAskSourcesTest extends TestCase
 
         self::assertSame('ai_not_configured', $body['answerStatus']);
         self::assertArrayNotHasKey('sources', $body);
+    }
+
+    /**
+     * The behaviour change EvidenceCitationBuilder exists for: a citation
+     * the model invented (never shown in RETRIEVED CONTEXT) is dropped, not
+     * substituted with "cite everything" the way AiController::summarizeEvidence()
+     * used to. The real, retrieved evidence is still found and counted —
+     * only the fabricated id fails to become a source.
+     */
+    public function test_a_fabricated_citation_is_dropped_not_substituted(): void
+    {
+        $this->withModel('{"answer":"grounded answer","evidenceRefs":["fabricated-id-not-in-context"]}');
+
+        $body = $this->withHeaders($this->auth())
+            ->postJson('/api/v1/knowledge/'.self::TENANT.'/ask', ['query' => 'sources-unique-marker'])
+            ->assertOk()
+            ->json();
+
+        self::assertSame('ok', $body['answerStatus']);
+        self::assertGreaterThan(0, $body['documentsFound'], 'the signal was still genuinely retrieved');
+        self::assertSame([], $body['sources'], 'a fabricated id must never become a source');
+    }
+
+    public function test_the_ok_response_carries_a_retrieval_trace_id_and_an_empty_conflicts_list(): void
+    {
+        $this->withModel('{"answer":"grounded answer"}');
+
+        $body = $this->withHeaders($this->auth())
+            ->postJson('/api/v1/knowledge/'.self::TENANT.'/ask', ['query' => 'sources-unique-marker'])
+            ->assertOk()
+            ->json();
+
+        self::assertArrayHasKey('retrievalTraceId', $body);
+        self::assertNotSame('', $body['retrievalTraceId']);
+        self::assertSame([], $body['conflicts'], 'a single retrieval pass cannot produce a conflict today - see EvidenceOrchestrator::detectConflicts()');
     }
 }
