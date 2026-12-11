@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Domain\Ai\AiGateway;
 use App\Domain\Ai\AiRequest;
+use App\Domain\GraphRag\EvidenceCitationBuilder;
 use App\Domain\Undetermined\VerbResult;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
@@ -31,8 +32,10 @@ final class AiController extends Controller
 {
     private const SUPPORTED = ['anthropic', 'openai', 'gemini', 'ollama'];
 
-    public function __construct(private readonly AiGateway $ai)
-    {
+    public function __construct(
+        private readonly AiGateway $ai,
+        private readonly EvidenceCitationBuilder $citationBuilder,
+    ) {
     }
 
     /**
@@ -155,16 +158,30 @@ final class AiController extends Controller
             return response()->json(VerbResult::undetermined(['ai_response_unparseable'], $refs), 200);
         }
 
-        // Citations are intersected with what was actually supplied, so a
-        // fabricated reference cannot reach the caller.
-        $cited = array_values(array_intersect(
-            array_filter($parsed['evidenceRefs'] ?? [], 'is_string'), $refs
-        ));
+        // Citations go through the one shared validation path (wrapping
+        // GroundedClaims) only when the model named specific refs. An EMPTY
+        // evidenceRefs is not a fabrication risk here — the grounding set is
+        // already this one signal's own evidence rows, nothing else — so it
+        // is read as "grounded in everything supplied", same as before.
+        // A NON-EMPTY list that validates to nothing (every claimed id was
+        // fabricated) is the one real bug this replaces: the old code
+        // silently substituted "cite everything" for that case too, which
+        // let a confidently-wrong citation pass as if it had been correct.
+        // That case is now UNDETERMINED instead of DECIDED-with-no-evidence.
+        $claimedRefs = array_filter($parsed['evidenceRefs'] ?? [], 'is_string');
 
-        $result = VerbResult::decided(
-            ['summary' => $parsed['summary']],
-            $cited === [] ? $refs : $cited,
-        );
+        if ($claimedRefs === []) {
+            $cited = $refs;
+            $gaps = [];
+        } else {
+            $citationResult = $this->citationBuilder->validate($claimedRefs, $refs);
+            $cited = $citationResult['citedIds'];
+            $gaps = $citationResult['gaps'];
+        }
+
+        $result = ($cited === [] && $claimedRefs !== [])
+            ? VerbResult::undetermined($gaps !== [] ? $gaps : ['ai_claim_cited_only_fabricated_evidence'], $refs)
+            : VerbResult::decided(['summary' => $parsed['summary']], $cited);
 
         Cache::store('file')->put($cacheKey, json_decode((string) json_encode($result), true), 600);
 

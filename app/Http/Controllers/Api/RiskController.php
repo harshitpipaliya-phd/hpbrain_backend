@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Domain\Ai\AiGateway;
 use App\Domain\Graph\GraphQueryPort;
+use App\Domain\Graph\Sync\GraphOutbox;
 use App\Http\Controllers\Concerns\BuildsGraphRagNarrative;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
@@ -22,6 +23,10 @@ final class RiskController extends Controller
 
     /** AiGateway service name — the hpbrain_ai_executions row for this verb is traced under this. */
     private const RISK_GRAPH_NARRATIVE_SERVICE = 'risk_graph_narrative';
+
+    public function __construct(private readonly GraphOutbox $graphOutbox)
+    {
+    }
 
     public function index(Request $request): JsonResponse
     {
@@ -85,10 +90,14 @@ final class RiskController extends Controller
      * SignalController::explainReasoning() / RecommendationController::
      * reasoningTrail()).
      *
-     * RISK IS NOT A GRAPH LABEL. GraphVocabulary::LABEL_FAMILY has no entry
-     * for "Risk" — hpbrain_risks is never projected into the graph — so
-     * there is no reasoningTrail($tenant, 'Risk', $id) to call. What a
-     * registered risk DOES carry is an optional decision_id or
+     * RISK IS NOW A GRAPH LABEL (Phase 2 KG expansion) — GraphVocabulary::
+     * LABEL_FAMILY has a 'Risk' entry and insertRow() enqueues a Risk node
+     * on every assess() call. This endpoint still does NOT call
+     * reasoningTrail($tenant, 'Risk', $id) directly, though — it deliberately
+     * walks the linked Decision/Recommendation instead, because that trail
+     * (what led to the decision this risk cites) is a richer, more useful
+     * narrative than the risk's own one-hop neighbourhood. What a
+     * registered risk carries is an optional decision_id or
      * recommendation_id (2026_01_01_001200_decision_intelligence.php), and
      * both Decision and Recommendation ARE intelligence-family graph
      * labels. The anchor for "risk factors traversed from the graph" is
@@ -179,6 +188,31 @@ final class RiskController extends Controller
         ]);
 
         DB::table(self::TABLE)->insert($row);
+
+        $this->graphOutbox->node((string) $row['tenant_id'], 'Risk', (string) $row['id'], [
+            'category' => $row['category'] ?? null,
+            'score'    => $row['score'] ?? null,
+            'status'   => $row['status'] ?? null,
+        ]);
+
+        // assess() (the only live caller of insertRow()) never sets these two
+        // columns — see graphNarrative()'s docblock. They are populated only
+        // by offline seed/derive tooling, so a risk assessed through the
+        // running app enqueues a node with no edge, honestly, until/unless
+        // this becomes a real write path.
+        if (! empty($row['decision_id'])) {
+            $this->graphOutbox->relationship(
+                (string) $row['tenant_id'], 'against_decision',
+                'Risk', (string) $row['id'], 'Decision', (string) $row['decision_id'],
+            );
+        }
+
+        if (! empty($row['recommendation_id'])) {
+            $this->graphOutbox->relationship(
+                (string) $row['tenant_id'], 'against_recommendation',
+                'Risk', (string) $row['id'], 'Recommendation', (string) $row['recommendation_id'],
+            );
+        }
 
         return $row;
     }

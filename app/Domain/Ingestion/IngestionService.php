@@ -172,6 +172,16 @@ final class IngestionService
 
         $this->jobs->update($tenantId, $jobId, ['status' => 'processing']);
 
+        // Phase 6 KG expansion — the ImportJob node itself is already enqueued
+        // by the $this->jobs->update() call just above (ImportJobRepository::
+        // update() now does that on every status change). The one additional
+        // real fact this commit knows: which Dataset (the existing label,
+        // keyed by source_key — see DataSourceRepository's docblock) ran it.
+        $this->outbox->relationship(
+            $tenantId, 'ran_job',
+            'Dataset', $batch->sourceKey, 'ImportJob', $jobId,
+        );
+
         $created = ['signals' => [], 'evidence' => []];
         $success = 0;
         $errors = 0;
@@ -219,6 +229,7 @@ final class IngestionService
             $evidence = [];
             $events = [];
             $graphRows = [];
+            $ingestedRows = [];
             $chunkFirstRow = $rowNumber + 1;
 
             // ---- build the chunk in memory; no queries yet ----------------
@@ -270,6 +281,7 @@ final class IngestionService
                 $events[] = $built['event'];
                 $created['signals'][] = $built['signalId'];
                 array_push($graphRows, ...$built['graphRows']);
+                array_push($ingestedRows, ...$built['ingestedRows']);
 
                 if ($built['evidence'] !== null) {
                     $evidence[] = $built['evidence'];
@@ -285,7 +297,7 @@ final class IngestionService
 
             // ---- one transaction, four statements --------------------------
             try {
-                $written = DB::transaction(function () use ($signals, $evidence, $events, $graphRows): int {
+                $written = DB::transaction(function () use ($signals, $evidence, $events, $graphRows, $ingestedRows): int {
                     /*
                       insertOrIgnore, NOT insert — this is the idempotency.
 
@@ -317,6 +329,10 @@ final class IngestionService
                     // onto the existing PENDING/SENT row instead of duplicating.
                     if ($graphRows !== []) {
                         DB::table('hpbrain_kg_graph_outbox')->insertOrIgnore($graphRows);
+                    }
+
+                    if ($ingestedRows !== []) {
+                        DB::table('hpbrain_kg_graph_outbox')->insertOrIgnore($ingestedRows);
                     }
 
                     return $inserted;
@@ -620,6 +636,20 @@ final class IngestionService
             ]),
         ];
 
+        // Phase 6 KG expansion — kept as a SEPARATE bulk insert from $graphRows
+        // (below), not appended to it: at CHUNK_ROWS=500 with evidence present
+        // on every row, $graphRows already carries up to 3 entries/row (Signal,
+        // Evidence, supported_by); adding a 4th pushed a 500-row chunk's single
+        // multi-row insertOrIgnore() over SQLite's bound-parameter limit (hit by
+        // this project's own test suite, which runs on :memory: SQLite) — a
+        // second, smaller statement avoids that without touching CHUNK_ROWS,
+        // which is sized for production MySQL throughput, not this ceiling.
+        $ingestedRows = [
+            $this->outbox->relationshipRow(
+                $batch->tenantId, 'ingested', 'ImportJob', $jobId, 'Signal', $signalId,
+            ),
+        ];
+
         if ($evidence !== null) {
             $graphRows[] = $this->outbox->nodeRow($batch->tenantId, 'Evidence', $evidenceId, [
                 'source'        => $evidence['source'],
@@ -632,12 +662,13 @@ final class IngestionService
         }
 
         return [
-            'signalId'   => $signalId,
-            'evidenceId' => $evidenceId,
-            'signal'     => $signal,
-            'evidence'   => $evidence,
-            'event'      => $event,
-            'graphRows'  => $graphRows,
+            'signalId'     => $signalId,
+            'evidenceId'   => $evidenceId,
+            'signal'       => $signal,
+            'evidence'     => $evidence,
+            'event'        => $event,
+            'graphRows'    => $graphRows,
+            'ingestedRows' => $ingestedRows,
         ];
     }
 

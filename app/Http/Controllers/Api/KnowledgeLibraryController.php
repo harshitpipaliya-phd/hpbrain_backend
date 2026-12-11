@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use App\Domain\Knowledge\KnowledgeLibraryService;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
@@ -14,6 +15,10 @@ use Ramsey\Uuid\Uuid;
 final class KnowledgeLibraryController extends Controller
 {
     private const TABLE = 'hpbrain_knowledge_assets';
+
+    public function __construct(private readonly GraphOutbox $graphOutbox)
+    {
+    }
 
     /**
      * The shelf: one page of one filter, graded.
@@ -126,6 +131,26 @@ final class KnowledgeLibraryController extends Controller
         ]);
 
         DB::table(self::TABLE)->insert($row);
+
+        // Enqueue only the node here, honestly: store() never accepts
+        // relatedCapabilityIds/relatedPersonIds/departmentId, so a knowledge
+        // asset created through this endpoint has no edges to enqueue — see
+        // the documents/authored_by/filed_under caveats in GraphVocabulary.
+        // authored_by is the exception: created_by is always set, so that
+        // edge is attempted (and gracefully resolves to nothing if the actor
+        // id isn't a Person this tenant's source recognises).
+        $this->graphOutbox->node((string) $row['tenant_id'], 'KnowledgeAsset', (string) $row['id'], [
+            'title'    => $row['title'] ?? null,
+            'category' => $row['category'] ?? null,
+            'status'   => $row['status'] ?? null,
+        ]);
+
+        if (! empty($row['created_by'])) {
+            $this->graphOutbox->relationship(
+                (string) $row['tenant_id'], 'authored_by',
+                'KnowledgeAsset', (string) $row['id'], 'Person', (string) $row['created_by'],
+            );
+        }
 
         return $row;
     }

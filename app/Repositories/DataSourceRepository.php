@@ -13,6 +13,13 @@ use Illuminate\Support\Facades\Schema;
  * Tenant-scoped through BaseRepository::scoped() like every other hpbrain_
  * repository — a source names ERP tables, so listing another tenant's sources
  * would be a step towards reading their rows, not merely a display leak.
+ *
+ * NOT GRAPH-OUTBOX-WIRED. This table is already the graph's 'Dataset' label
+ * (GraphProjection::datasetNode(), keyed by source_key, not id) — a
+ * read-derived node like Organization/Department, never outbox-synced.
+ * Adding a second, outbox-synced representation under a new label would be
+ * two divergent copies of the same row; see IngestionService::commit()'s
+ * ran_job edge, which points at the existing Dataset node instead.
  */
 final class DataSourceRepository extends BaseRepository
 {

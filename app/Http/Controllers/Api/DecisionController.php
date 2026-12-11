@@ -286,19 +286,29 @@ final class DecisionController extends Controller
         string $action,
         array $changes
     ): void {
+        $actorId = $this->actorId($request);
+
         DB::table('hpbrain_audit_logs')->insert([
             'id'          => Uuid::uuid4()->toString(),
             'tenant_id'   => $tenant,
             'entity_type' => self::ENTITY,
             'entity_id'   => $decisionId,
             'action'      => $action,
-            'actor_id'    => $this->actorId($request),
-            'actor_name'  => $this->actorName($this->actorId($request)),
+            'actor_id'    => $actorId,
+            'actor_name'  => $this->actorName($actorId),
             'changes'     => json_encode($changes),
             'ip_address'  => $request->ip(),
             'user_agent'  => (string) $request->userAgent(),
             'created_at'  => now()->format('Y-m-d H:i:s'),
         ]);
+
+        // Phase 6 KG expansion — "who last changed this Decision", scoped to
+        // Decision only: it's the one entity type with routine, real audit
+        // write coverage (Organization/Department/Person/Capability's audit()
+        // endpoints are read-only displays over rows nothing writes in normal
+        // operation — see the audit's own findings). node() re-enqueue, not a
+        // new row per change: the fact is "latest", not a history of edges.
+        $this->outbox->relationship($tenant, 'changed_by', 'Decision', $decisionId, 'Person', $actorId);
     }
 
     /**

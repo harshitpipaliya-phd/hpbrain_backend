@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repositories;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -15,6 +16,10 @@ use Illuminate\Support\Facades\DB;
  */
 final class EsoExecutionRepository extends BaseRepository
 {
+    public function __construct(private readonly GraphOutbox $outbox)
+    {
+    }
+
     protected function table(): string
     {
         return 'hpbrain_eso_executions';
@@ -53,12 +58,35 @@ final class EsoExecutionRepository extends BaseRepository
         // on an INSERT and would silently no-op on some drivers.
         DB::table($this->table())->insert($row);
 
+        $this->outbox->node((string) $row['tenant_id'], 'EsoExecution', (string) $row['id'], [
+            'status'        => $row['status'] ?? null,
+            'executor_type' => $row['executor_type'] ?? null,
+        ]);
+
+        if (! empty($row['eso_id'])) {
+            $this->outbox->relationship(
+                (string) $row['tenant_id'], 'ran_via',
+                'EsoDefinition', (string) $row['eso_id'], 'EsoExecution', (string) $row['id'],
+            );
+        }
+
+        if (! empty($row['decision_id'])) {
+            $this->outbox->relationship(
+                (string) $row['tenant_id'], 'decided_execution',
+                'Decision', (string) $row['decision_id'], 'EsoExecution', (string) $row['id'],
+            );
+        }
+
         return $row;
     }
 
     public function updateFields(string $tenantId, string $id, array $fields): ?array
     {
         $this->scoped($tenantId)->where('id', $id)->update($fields);
+
+        if (array_key_exists('status', $fields)) {
+            $this->outbox->node($tenantId, 'EsoExecution', $id, ['status' => $fields['status']]);
+        }
 
         return $this->findById($tenantId, $id);
     }

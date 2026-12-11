@@ -42,5 +42,6 @@
     <env name="NEO4J_URI" value=""/>
     <env name="NEO4J_USERNAME" value=""/>
     <env name="NEO4J_PASSWORD" value=""/>
+    <env name="GRAPH_DRIVER" value="mysql"/>
   </php>
 </phpunit>

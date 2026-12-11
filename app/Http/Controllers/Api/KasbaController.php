@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Domain\Capability\CapabilityState;
 use App\Domain\Capability\DemandService;
+use App\Domain\Graph\Sync\GraphOutbox;
 use App\Domain\Kasba\AssessmentModelResolver;
 use App\Domain\Kasba\KasbaService;
 use App\Domain\Universal\EntityResolver;
@@ -13,6 +14,7 @@ use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use InvalidArgumentException;
 
@@ -23,6 +25,7 @@ final class KasbaController extends Controller
         private readonly EntityResolver $resolver,
         private readonly AssessmentModelResolver $models,
         private readonly DemandService $demand,
+        private readonly GraphOutbox $graphOutbox,
     ) {
     }
 
@@ -262,6 +265,16 @@ final class KasbaController extends Controller
 
         DB::table('hpbrain_capability_tasks')->insert($row);
 
+        $this->graphOutbox->node((string) $row['tenant_id'], 'CapabilityTask', (string) $row['id'], [
+            'name'             => $row['name'],
+            'evidenceRequired' => $row['evidence_required'],
+        ]);
+
+        $this->graphOutbox->relationship(
+            (string) $row['tenant_id'], 'breaks_down_into',
+            'Capability', (string) $row['capability_id'], 'CapabilityTask', (string) $row['id'],
+        );
+
         return response()->json($row, 201);
     }
 
@@ -425,6 +438,32 @@ final class KasbaController extends Controller
         $row['state_change_reason'] = $data['downgradeReason'] ?? null;
 
         DB::table('hpbrain_capability_proficiency')->insert($row);
+
+        $this->graphOutbox->node($tenant, 'CapabilityProficiency', (string) $row['id'], [
+            'capabilityState' => $row['capability_state'],
+            'assessedDate'    => $row['assessed_date'],
+        ]);
+
+        $capabilityId = Schema::hasTable('hpbrain_capability_assignments')
+            ? DB::table('hpbrain_capability_assignments')
+                ->where('tenant_id', $tenant)
+                ->where('id', $data['assignmentId'])
+                ->value('capability_id')
+            : null;
+
+        if ($capabilityId !== null) {
+            $this->graphOutbox->relationship(
+                $tenant, 'demonstrates',
+                'CapabilityProficiency', (string) $row['id'], 'Capability', (string) $capabilityId,
+            );
+        }
+
+        if ($evidenceRef !== null) {
+            $this->graphOutbox->relationship(
+                $tenant, 'assessed_with',
+                'Evidence', $evidenceRef, 'CapabilityProficiency', (string) $row['id'],
+            );
+        }
 
         return response()->json($row, 201);
     }

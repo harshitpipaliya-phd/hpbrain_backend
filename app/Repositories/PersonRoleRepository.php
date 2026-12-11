@@ -4,10 +4,15 @@ declare(strict_types=1);
 
 namespace App\Repositories;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use Illuminate\Support\Facades\DB;
 
 final class PersonRoleRepository extends BaseRepository
 {
+    public function __construct(private readonly GraphOutbox $outbox)
+    {
+    }
+
     protected function table(): string
     {
         return 'hpbrain_person_roles';
@@ -72,6 +77,11 @@ final class PersonRoleRepository extends BaseRepository
             'created_date' => $now,
             'updated_date' => $now,
         ]);
+
+        $this->outbox->relationship(
+            $tenantId, 'assigned_role',
+            'Person', (string) $data['person_id'], 'Role', (string) $data['role_id'],
+        );
 
         return $this->find($tenantId, $id);
     }

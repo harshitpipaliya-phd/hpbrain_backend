@@ -123,9 +123,15 @@ Schedule::command('operations:warm')
 // withoutOverlapping / runInBackground shape as brain:process-events above.
 // SAFE TO RUN FROM TODAY: GraphDrain::drain() is a documented no-op unless
 // graph.driver=neo4j AND graph.sync.writes_enabled are both set
-// (config/graph.php), neither of which this installation's .env sets — so
-// until real Neo4j credentials are provisioned and that flag is flipped on
-// purpose, every tick of this logs "skipped (disabled)" and touches nothing.
+// (config/graph.php). CORRECTED (2026-12-09): Neo4j credentials ARE
+// provisioned in this installation's .env (NEO4J_URI et al., see
+// config/graph.php's own corrected comment) — what keeps this tick a no-op
+// is the double-gate's default values, not an absence of credentials. A
+// manual, scoped override (GRAPH_DRIVER=neo4j GRAPH_NEO4J_WRITES_ENABLED=true
+// against a single `php artisan graph:drain` invocation) is how the backlog
+// has actually been drained to date, since this scheduled, default-config
+// tick never does.
+
 Schedule::command('graph:drain --once')
     ->everyMinute()
     ->withoutOverlapping()

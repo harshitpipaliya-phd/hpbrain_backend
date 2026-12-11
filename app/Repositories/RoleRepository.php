@@ -4,10 +4,15 @@ declare(strict_types=1);
 
 namespace App\Repositories;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use Illuminate\Support\Facades\DB;
 
 final class RoleRepository extends BaseRepository
 {
+    public function __construct(private readonly GraphOutbox $outbox)
+    {
+    }
+
     protected function table(): string
     {
         return 'hpbrain_roles';
@@ -66,6 +71,12 @@ final class RoleRepository extends BaseRepository
             'updated_date' => $now,
         ]);
 
+        $this->outbox->node($tenantId, 'Role', $id, [
+            'name'     => $data['name'],
+            'category' => $data['category'] ?? null,
+            'status'   => $data['status'] ?? 'active',
+        ]);
+
         return $this->find($tenantId, $id);
     }
 
@@ -94,6 +105,10 @@ final class RoleRepository extends BaseRepository
         }
 
         $this->scoped($tenantId)->where('id', $id)->update($fields);
+
+        if (array_key_exists('status', $fields)) {
+            $this->outbox->node($tenantId, 'Role', $id, ['status' => $fields['status']]);
+        }
 
         return $this->find($tenantId, $id);
     }

@@ -56,10 +56,16 @@ final class IntelligenceServiceProvider extends ServiceProvider
         // ADR-008's seam, now actually load-bearing: GraphController and
         // GraphExplanationController both type-hint the interface, never the
         // concrete class, so this match() is the ONLY place that decides
-        // which implementation answers a graph read. config('graph.driver')
-        // defaults to 'mysql' (config/graph.php) — ADR-008 is not being
-        // reopened by this change, Neo4j is selectable, not selected, and
-        // nothing in this installation's .env provisions it.
+        // which implementation answers a graph read — globally, for every
+        // tenant at once; there is no per-request or per-tenant override
+        // anywhere in this bind(). config('graph.driver') defaults to
+        // 'mysql' (config/graph.php) — ADR-008 is not being reopened by this
+        // change, Neo4j is selectable, not selected.
+        //
+        // CORRECTED (2026-12-09): "nothing in this installation's .env
+        // provisions it" was false — NEO4J_URI et al. are set (see
+        // config/graph.php's own corrected comment). The default stays
+        // 'mysql' by explicit configuration, not by absence of credentials.
         //
         // No lifetime decision to make: bind() keeps both implementations on
         // the container's default transient resolution, same as every other

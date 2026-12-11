@@ -61,6 +61,17 @@ final class GraphVocabulary
         'Recommendation' => self::FAMILY_INTELLIGENCE,
         'Decision'       => self::FAMILY_INTELLIGENCE,
         'Capability'     => self::FAMILY_INTELLIGENCE,
+        'EsoDefinition'  => self::FAMILY_INTELLIGENCE,
+        'EsoExecution'   => self::FAMILY_INTELLIGENCE,
+        'Outcome'        => self::FAMILY_INTELLIGENCE,
+        'Learning'       => self::FAMILY_INTELLIGENCE,
+        'Risk'           => self::FAMILY_INTELLIGENCE,
+        'CapabilityProficiency' => self::FAMILY_INTELLIGENCE,
+        'CapabilityTask'        => self::FAMILY_INTELLIGENCE,
+        'KnowledgeAsset'        => self::FAMILY_INTELLIGENCE,
+        'Policy'                => self::FAMILY_INTELLIGENCE,
+        'Role'                  => self::FAMILY_INTELLIGENCE,
+        'ImportJob'             => self::FAMILY_INTELLIGENCE,
     ];
 
     /**
@@ -185,6 +196,96 @@ final class GraphVocabulary
             'reports to',
             'people',
             'hpbrain_reporting_structures: reporter_person_id is who the reportee_person_id reports to, current rows only (end_date is null or in the future).',
+        ],
+        'ran_via' => [
+            'ran via',
+            'intelligence',
+            'hpbrain_eso_executions.eso_id, the ESO definition the execution was run against.',
+        ],
+        'decided_execution' => [
+            'decided execution',
+            'intelligence',
+            'hpbrain_eso_executions.decision_id.',
+        ],
+        'cited_in_execution' => [
+            'cited in execution',
+            'intelligence',
+            'hpbrain_eso_execution_evidence: evidence_id / execution_id, written at execution time from evidence rows this tenant already owns.',
+        ],
+        'resulted_in' => [
+            'resulted in',
+            'intelligence',
+            'hpbrain_outcomes.decision_id.',
+        ],
+        'learned_from' => [
+            'learned from',
+            'intelligence',
+            'hpbrain_learnings.outcome_id.',
+        ],
+        'against_decision' => [
+            'raised against decision',
+            'intelligence',
+            'hpbrain_risks.decision_id — set only by offline seed/derive tooling; RiskController::assess() (the live write path) never accepts this column, so a risk assessed through the running app carries neither this edge nor against_recommendation.',
+        ],
+        'against_recommendation' => [
+            'raised against recommendation',
+            'intelligence',
+            'hpbrain_risks.recommendation_id — same caveat as against_decision.',
+        ],
+        'demonstrates' => [
+            'demonstrates',
+            'intelligence',
+            'hpbrain_capability_proficiency.assignment_id -> hpbrain_capability_assignments.capability_id.',
+        ],
+        'breaks_down_into' => [
+            'breaks down into',
+            'intelligence',
+            'hpbrain_capability_tasks.capability_id.',
+        ],
+        'assessed_with' => [
+            'assessed with',
+            'intelligence',
+            'hpbrain_capability_proficiency.evidence_ref, tenant-ownership-checked at write time by KasbaController::recordProficiency().',
+        ],
+        'documents' => [
+            'documents',
+            'intelligence',
+            'hpbrain_knowledge_assets.related_capability_ids (JSON array) — currently never populated by KnowledgeLibraryController::store(), the only live write path; set only by an offline test fixture (EvaluationService::ensureFixtureAsset()).',
+        ],
+        'authored_by' => [
+            'authored by',
+            'intelligence',
+            'hpbrain_knowledge_assets.created_by — same caveat as documents for the created_by value itself; always set (every row has a creator), but only resolves to a real Person if that id exists in this tenant\'s mapped Person source.',
+        ],
+        'filed_under' => [
+            'filed under',
+            'intelligence',
+            'hpbrain_knowledge_assets.department_id — currently never populated by KnowledgeLibraryController::store(); same caveat as documents.',
+        ],
+        'supersedes' => [
+            'supersedes',
+            'intelligence',
+            'hpbrain_policies.previous_version_id, set by PolicyController::createVersion() when a new version is cut.',
+        ],
+        'assigned_role' => [
+            'assigned role',
+            'intelligence',
+            'hpbrain_person_roles.person_id / .role_id, current rows only (end_date is null or in the past is excluded).',
+        ],
+        'ran_job' => [
+            'ran job',
+            'intelligence',
+            'IngestionService::commit() enqueues this from the batch\'s own sourceKey — the same key the existing Dataset label is already keyed by, so this reuses that node rather than a second representation of hpbrain_data_sources.',
+        ],
+        'ingested' => [
+            'ingested',
+            'intelligence',
+            'The hpbrain_import_jobs.id this Signal\'s OBSERVATION_MADE event payload carries as importJobId (IngestionService::buildRow()) — only the field-mapped commit path sets this; the separate ImportController/ImportEngine CSV path is confirmed stubbed and never creates real Signal rows.',
+        ],
+        'changed_by' => [
+            'changed by',
+            'intelligence',
+            'hpbrain_audit_logs.actor_id, latest row for this Decision only — Organization/Department/Person/Capability\'s audit() endpoints are read-only displays over rows nothing writes in normal operation, so this edge is not extended to those labels.',
         ],
     ];
 
