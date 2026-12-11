@@ -50,6 +50,8 @@ use App\Http\Controllers\Api\HypothesisController;
 use App\Http\Controllers\Api\ImportController;
 use App\Http\Controllers\Api\IndustryController;
 use App\Http\Controllers\Api\IndustryTemplateController;
+use App\Http\Controllers\Api\DatabaseConnectorController;
+use App\Http\Controllers\Api\GoogleDriveController;
 use App\Http\Controllers\Api\IngestionController;
 use App\Http\Controllers\Api\IntelligenceOverviewController;
 use App\Http\Controllers\Api\KasbaController;
@@ -144,6 +146,10 @@ Route::prefix('v1')->group(function () {
         Route::post('auth/logout', [AuthController::class, 'logout']);
         Route::post('auth/refresh', [AuthController::class, 'refresh'])->middleware('throttle:20,1');
     });
+
+    // Google Drive OAuth callback: reached by Google's browser redirect, so it
+    // carries no Authorization header. It trusts only the signed, expiring state.
+    Route::get('google-drive/callback', [GoogleDriveController::class, 'callback'])->middleware('throttle:30,1');
 
     // Self-service organization signup. Creates a TENANT, so it is throttled
     // harder than login: a login attempt costs one row read, while this one
@@ -953,6 +959,40 @@ Route::prefix('v1')->group(function () {
         Route::post('ingestion/upload', [IngestionController::class, 'upload'])->middleware('permission:settings.manage');
         Route::post('ingestion/internal', [IngestionController::class, 'internal'])->middleware('permission:settings.manage');
         Route::post('ingestion/{tenantId}/{jobId}/commit', [IngestionController::class, 'commit'])->middleware('permission:settings.manage');
+
+        // ---- Google Drive connector -------------------------------------------
+        Route::get('google-drive', [GoogleDriveController::class, 'show'])->middleware('permission:settings.manage');
+        Route::put('google-drive/credentials', [GoogleDriveController::class, 'saveCredentials'])->middleware('permission:settings.manage');
+        Route::delete('google-drive/credentials', [GoogleDriveController::class, 'clearCredentials'])->middleware('permission:settings.manage');
+        Route::post('google-drive/connect', [GoogleDriveController::class, 'connect'])->middleware('permission:settings.manage'); // no throttle: unnamed throttles share one counter per user, and this only mints a signed state
+        Route::get('google-drive/folders', [GoogleDriveController::class, 'folders'])->middleware(['permission:settings.manage', 'throttle:60,1']);
+        Route::put('google-drive/folder', [GoogleDriveController::class, 'chooseFolder'])->middleware('permission:settings.manage');
+        Route::post('google-drive/sync', [GoogleDriveController::class, 'sync'])->middleware('permission:settings.manage'); // overlap refused by DriveService::markQueued
+        Route::delete('google-drive', [GoogleDriveController::class, 'destroy'])->middleware('permission:settings.manage');
+
+        // ---- Universal SQL Database Connector ---------------------------------
+        // No route carries a tenant id: the tenant is the verified token's.
+        Route::get('db-connectors/drivers', [DatabaseConnectorController::class, 'drivers'])->middleware('permission:settings.manage');
+        Route::get('db-connectors/context', [DatabaseConnectorController::class, 'context'])->middleware('permission:settings.manage');
+        Route::post('db-connectors/test', [DatabaseConnectorController::class, 'testUnsaved'])->middleware(['permission:settings.manage', 'throttle:20,1']);
+        Route::get('db-connections', [DatabaseConnectorController::class, 'index'])->middleware('permission:settings.manage');
+        Route::post('db-connections', [DatabaseConnectorController::class, 'store'])->middleware(['permission:settings.manage', 'throttle:20,1']);
+        Route::get('db-connections/{id}', [DatabaseConnectorController::class, 'show'])->middleware('permission:settings.manage');
+        Route::patch('db-connections/{id}', [DatabaseConnectorController::class, 'update'])->middleware(['permission:settings.manage', 'throttle:20,1']);
+        Route::delete('db-connections/{id}', [DatabaseConnectorController::class, 'destroy'])->middleware('permission:settings.manage');
+        Route::post('db-connections/{id}/test', [DatabaseConnectorController::class, 'test'])->middleware(['permission:settings.manage', 'throttle:20,1']);
+        Route::post('db-connections/{id}/discover', [DatabaseConnectorController::class, 'discover'])->middleware(['permission:settings.manage', 'throttle:20,1']);
+        Route::get('db-connections/{id}/schema', [DatabaseConnectorController::class, 'schema'])->middleware('permission:settings.manage');
+        Route::get('db-connections/{id}/organizations', [DatabaseConnectorController::class, 'organizations'])->middleware(['permission:settings.manage', 'throttle:60,1']);
+        Route::get('db-connections/{id}/organizations/related', [DatabaseConnectorController::class, 'relatedRecords'])->middleware(['permission:settings.manage', 'throttle:30,1']);
+        Route::get('db-connections/{id}/mapping', [DatabaseConnectorController::class, 'showMapping'])->middleware('permission:settings.manage');
+        Route::put('db-connections/{id}/mapping', [DatabaseConnectorController::class, 'saveMapping'])->middleware('permission:settings.manage');
+        Route::post('db-connections/{id}/mapping/validate', [DatabaseConnectorController::class, 'validateMapping'])->middleware('permission:settings.manage');
+        Route::post('db-connections/{id}/preview', [DatabaseConnectorController::class, 'preview'])->middleware(['permission:settings.manage', 'throttle:30,1']);
+        Route::post('db-connections/{id}/approve', [DatabaseConnectorController::class, 'approve'])->middleware('permission:settings.manage');
+        Route::post('db-connections/{id}/sync', [DatabaseConnectorController::class, 'syncNow'])->middleware('permission:settings.manage'); // overlap is refused by DbSyncRunRepository::hasActive
+        Route::patch('db-connections/{id}/schedule', [DatabaseConnectorController::class, 'schedule'])->middleware('permission:settings.manage');
+        Route::get('db-connections/{id}/sync-runs', [DatabaseConnectorController::class, 'syncRuns'])->middleware('permission:settings.manage');
 
         Route::get('readiness-checks/{tenantId}', [ReadinessCheckController::class, 'index'])->middleware('permission:settings.manage');
         Route::post('readiness-checks', [ReadinessCheckController::class, 'store'])->middleware('permission:settings.manage');
