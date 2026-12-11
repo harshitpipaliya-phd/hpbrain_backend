@@ -385,7 +385,34 @@ Archive person.
 
 Every list, show, create, update, and archive operation is scoped to the authenticated tenant. The tenant ID is taken from the JWT `tenantId` claim. Frontend-supplied tenant IDs in the URL are verified against the token; mismatch returns `403`.
 
+### Legacy import processing route
+
+`POST /imports/{tenantId}/{id}/process` returns `410 import_processing_unavailable`. The legacy route has no persisted source rows or field mapping and cannot safely process a job. It never changes job status or counters. Use the ingestion upload, preview, and commit endpoints for imports.
+
 ## Rate Limiting
 
 - `/auth/login`: 10 requests per minute
 - `/auth/refresh`: 20 requests per minute
+
+## GET /api/v1/operations/{tenantId}/coverage — `pipeline`
+
+Additive top-level key on the coverage response (all pre-existing keys unchanged). Tenant comes from the JWT; a different `{tenantId}` returns 403 `tenant_mismatch`.
+
+```json
+"pipeline": {
+  "stages": [
+    { "key": "source|connection|mapping|import|storage|intelligence|graph|api",
+      "label": "string",
+      "status": "ok|attention|broken|pending|unverified|not_configured|not_applicable",
+      "summary": "one honest sentence",
+      "evidence": [ { "label": "string", "value": "string|number|null", "note": "optional string" } ] }
+  ],
+  "health": { "healthy": 0, "attention": 0, "broken": 0, "pending": 0, "unverified": 0,
+              "notApplicable": 0, "countedStages": 0, "totalStages": 8, "basis": "string" }
+}
+```
+
+- Stages always appear in the order above. `value: null` means unknown, never zero.
+- No percentages. `health` counts stages; `countedStages` excludes `not_applicable`, `unverified` and `not_configured`.
+- A stage whose probe throws becomes `unverified` with an evidence row `error` = exception class name only (never the message).
+- `connection` reflects registry state only (no live connection test). `intelligence` reports event consumption as `unverified` unless the consumer processed within 24 hours; event `status` is not treated as proof of non-consumption.

@@ -3479,7 +3479,9 @@ final class GraphProjection implements GraphQueryPort
     {
         try {
             $rows = $this->organizations->list($tenant);
-        } catch (Throwable) {
+        } catch (Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('graph organization row unavailable', ['tenant' => $tenant, 'error' => $e::class]);
+
             return [];
         }
 

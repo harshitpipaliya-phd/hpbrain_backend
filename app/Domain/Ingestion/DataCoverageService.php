@@ -95,6 +95,22 @@ final class DataCoverageService
      */
     private const OVERVIEW_INCLUDE = ['signals', 'evidence', 'cases', 'recommendations', 'decisions', 'capabilities'];
 
+    /**
+     * Entities a source system may legitimately not have (EntityMappingSeeder
+     * marks Student `optional`: students arrive by import, not ERP mapping).
+     * Unmapped optional entities are listed but never counted as a gap.
+     */
+    private const OPTIONAL_ENTITIES = ['Student'];
+
+    /** Consumer progress older than this is not evidence that events are being consumed. */
+    private const CONSUMER_RECENT_HOURS = 24;
+
+    private const OUTBOX_STATUSES = ['PENDING', 'SENT', 'FAILED'];
+
+    /** Import statuses that mean a job is not finished. */
+    private const IN_FLIGHT_STATUSES = ['queued', 'processing'];
+
+
     public function __construct(
         private readonly EntityResolver $resolver,
         private readonly OperationalIntelligence $operations,
@@ -111,10 +127,11 @@ final class DataCoverageService
         $ops = $this->operations->forTenant($tenantId, $fresh);
         $configuredSources = $this->sources->list($tenantId, false);
         $recordProcessing = $this->recordProcessing($tenantId);
+        $computedAt = gmdate('c');
 
         return [
             'tenantId' => $tenantId,
-            'computedAt' => gmdate('c'),
+            'computedAt' => $computedAt,
             'sourceDiscovery' => $this->sourceDiscovery($tenantId, $configuredSources),
             'recordProcessing' => $recordProcessing,
             'fieldCompleteness' => $this->fieldCompleteness($ops),
@@ -127,6 +144,9 @@ final class DataCoverageService
             // ("is this subgraph worth grounding a GraphRAG narrative on?"),
             // not a restatement of fieldCompleteness in graph form.
             'graphSparsity' => $this->graphSparsity($tenantId),
+            // The end-to-end route a row travels, one honest status per stage.
+            // Purely additive: every key above is untouched.
+            'pipeline' => $this->pipeline($tenantId, $configuredSources, $recordProcessing, $computedAt),
             'definitions' => [
                 'sourceDiscovery' => 'Universal entities this tenant has mapped, and sources configured in the source registry. Connection status only — a mapped entity may still carry zero imported rows.',
                 'recordProcessing' => 'Of the rows submitted across every import job this tenant has run, the share the pipeline actually processed, and how that processed set split into successes, failures and duplicates.',
@@ -442,5 +462,388 @@ final class DataCoverageService
             'coveragePct' => count($scored) > 0 ? round(count($populated) / count($scored) * 100, 1) : null,
             'labels' => $labels,
         ];
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // PIPELINE — one status per stage a row travels through
+    // ═════════════════════════════════════════════════════════════════════════
+
+    /**
+     * Eight stages, source → api, each with a status and its evidence. Health
+     * COUNTS stages; it is never a percentage, because "5 of 8 stages ok"
+     * is a fact and "62%" would invite reading it as a score.
+     *
+     * EACH STAGE IS GUARDED ON ITS OWN. One failing probe degrades only that
+     * stage to `unverified`, carrying the exception CLASS and nothing else —
+     * a message can carry a DSN, a host or a credential.
+     *
+     * @param  array<int, array<string, mixed>>  $configuredSources
+     * @param  array<string, mixed>  $recordProcessing
+     * @return array{stages: array<int, array<string, mixed>>, health: array<string, mixed>}
+     */
+    private function pipeline(string $tenantId, array $configuredSources, array $recordProcessing, string $computedAt): array
+    {
+        $stages = [
+            $this->guarded('source', 'Source', fn (): array => $this->stageSource($tenantId)),
+            $this->guarded('connection', 'Connection', fn (): array => $this->stageConnection($configuredSources)),
+            $this->guarded('mapping', 'Mapping', fn (): array => $this->stageMapping($tenantId, $configuredSources)),
+            $this->guarded('import', 'Import', fn (): array => $this->stageImport($recordProcessing)),
+            $this->guarded('storage', 'Storage', fn (): array => $this->stageStorage($tenantId, $recordProcessing)),
+            $this->guarded('intelligence', 'Intelligence', fn (): array => $this->stageIntelligence($tenantId)),
+            $this->guarded('graph', 'Graph', fn (): array => $this->stageGraph($tenantId)),
+            $this->guarded('api', 'API', fn (): array => $this->result(
+                'ok',
+                'This response was computed by the API for this organization just now.',
+                [$this->ev('computedAt', $computedAt)],
+            )),
+        ];
+
+        $count = fn (string $status): int => count(array_filter($stages, fn (array $s): bool => $s['status'] === $status));
+        $notApplicable = $count('not_applicable');
+        $unverified = $count('unverified');
+        $notConfigured = $count('not_configured');
+
+        return [
+            'stages' => $stages,
+            'health' => [
+                'healthy' => $count('ok'),
+                'attention' => $count('attention'),
+                'broken' => $count('broken'),
+                'pending' => $count('pending'),
+                'unverified' => $unverified,
+                'notApplicable' => $notApplicable,
+                'countedStages' => count($stages) - $notApplicable - $unverified - $notConfigured,
+                'totalStages' => count($stages),
+                'basis' => 'Counts stages, not rows or percentages. Stages that are not applicable, unverified or not configured are excluded from countedStages.',
+            ],
+        ];
+    }
+
+    /**
+     * @param  callable(): array{status: string, summary: string, evidence: array<int, array<string, mixed>>}  $probe
+     * @return array<string, mixed>
+     */
+    private function guarded(string $key, string $label, callable $probe): array
+    {
+        try {
+            $r = $probe();
+        } catch (Throwable $e) {
+            $r = $this->result(
+                'unverified',
+                'This stage could not be verified; the probe failed.',
+                [$this->ev('error', $e::class, 'Exception class only; the message is withheld.')],
+            );
+        }
+
+        return ['key' => $key, 'label' => $label] + $r;
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $evidence
+     * @return array{status: string, summary: string, evidence: array<int, array<string, mixed>>}
+     */
+    private function result(string $status, string $summary, array $evidence): array
+    {
+        return ['status' => $status, 'summary' => $summary, 'evidence' => $evidence];
+    }
+
+    /** @return array<string, mixed> */
+    private function ev(string $label, string|int|float|null $value, ?string $note = null): array
+    {
+        return $note === null ? ['label' => $label, 'value' => $value] : ['label' => $label, 'value' => $value, 'note' => $note];
+    }
+
+    /** @return array<string, mixed> */
+    private function stageSource(string $tenantId): array
+    {
+        $mapped = $this->resolver->mappedEntities($tenantId);
+        $required = array_values(array_diff(EntityResolver::ENTITIES, self::OPTIONAL_ENTITIES));
+        $missingRequired = array_values(array_diff($required, $mapped));
+        $unmappedOptional = array_values(array_intersect(array_diff(EntityResolver::ENTITIES, $mapped), self::OPTIONAL_ENTITIES));
+
+        $evidence = [
+            $this->ev('mappedEntities', count($mapped), 'of '.count(EntityResolver::ENTITIES).' universal entities'),
+            $this->ev('requiredEntities', count($required)),
+            $this->ev('unmappedRequired', $missingRequired === [] ? 'none' : implode(', ', $missingRequired)),
+        ];
+        foreach ($unmappedOptional as $name) {
+            $evidence[] = $this->ev('unmappedOptional', $name, 'Optional: not counted as a gap.');
+        }
+
+        if ($mapped === []) {
+            return $this->result('not_configured', 'No source mapping exists for this organization.', $evidence);
+        }
+
+        return $missingRequired === []
+            ? $this->result('ok', 'Every required entity is mapped to a source.', $evidence)
+            : $this->result('attention', count($missingRequired).' required entity mappings are missing.', $evidence);
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $configuredSources
+     * @return array<string, mixed>
+     */
+    private function stageConnection(array $configuredSources): array
+    {
+        $active = array_values(array_filter($configuredSources, fn (array $s): bool => (bool) ($s['is_active'] ?? false)));
+        $stale = 0;
+        $neverSynced = 0;
+        $latest = null;
+
+        foreach ($active as $s) {
+            $last = $s['last_synced_at'] ?? null;
+            if ($last === null || $last === '') {
+                $neverSynced++;
+
+                continue;
+            }
+            if ($this->isStale((string) $last) === true) {
+                $stale++;
+            }
+            if ($latest === null || strtotime((string) $last) > strtotime($latest)) {
+                $latest = (string) $last;
+            }
+        }
+
+        $evidence = [
+            $this->ev('configuredSources', count($configuredSources)),
+            $this->ev('activeSources', count($active)),
+            $this->ev('lastSyncedAt', $latest),
+            $this->ev('staleSources', $stale, 'No sync in over '.self::STALE_AFTER_DAYS.' days.'),
+            $this->ev('neverSyncedSources', $neverSynced),
+            $this->ev('check', 'registry state only', 'No live connection test is performed.'),
+        ];
+
+        if ($configuredSources === []) {
+            return $this->result('not_configured', 'No data source is configured (registry state only).', $evidence);
+        }
+
+        return ($stale + $neverSynced) > 0
+            ? $this->result('attention', 'Some active sources are stale or have never synced (registry state only).', $evidence)
+            : $this->result('ok', 'Configured sources have synced recently (registry state only, not a live test).', $evidence);
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $configuredSources
+     * @return array<string, mixed>
+     */
+    private function stageMapping(string $tenantId, array $configuredSources): array
+    {
+        $mapped = $this->resolver->mappedEntities($tenantId);
+        $unmapped = array_values(array_diff(EntityResolver::ENTITIES, $mapped));
+        $requiredUnmapped = array_values(array_diff($unmapped, self::OPTIONAL_ENTITIES));
+
+        $evidence = [
+            $this->ev('mappedCount', count($mapped)),
+            $this->ev('mappedEntities', $mapped === [] ? 'none' : implode(', ', $mapped)),
+            $this->ev('unmappedEntities', $unmapped === [] ? 'none' : implode(', ', $unmapped), 'Unmapped does not mean the source has no data for it.'),
+            $this->ev('sourcesBoundToEntity', count(array_filter($configuredSources, fn (array $s): bool => ($s['universal_entity'] ?? null) !== null))),
+        ];
+
+        if ($mapped === []) {
+            return $this->result('not_configured', 'No entity is mapped to a source table.', $evidence);
+        }
+
+        return $requiredUnmapped === []
+            ? $this->result('ok', count($mapped).' entities are mapped; none of the required ones is missing.', $evidence)
+            : $this->result('attention', count($mapped).' entities are mapped; '.count($requiredUnmapped).' required ones are not.', $evidence);
+    }
+
+    /**
+     * @param  array<string, mixed>  $rp
+     * @return array<string, mixed>
+     */
+    private function stageImport(array $rp): array
+    {
+        if (($rp['supported'] ?? false) !== true) {
+            return $this->result('not_configured', 'No import job has been run.', [$this->ev('jobs', 0, (string) ($rp['reason'] ?? ''))]);
+        }
+
+        $by = array_map('intval', (array) ($rp['byStatus'] ?? []));
+        $failedJobs = (int) ($by['failed'] ?? 0);
+        $previewed = (int) ($by['previewed'] ?? 0);
+        $inFlight = array_sum(array_intersect_key($by, array_flip(self::IN_FLIGHT_STATUSES)));
+        $rowsFailed = (int) ($rp['rowsFailed'] ?? 0);
+
+        $evidence = [$this->ev('jobs', (int) $rp['totalJobs'])];
+        foreach ($by as $status => $n) {
+            $evidence[] = $this->ev('jobs.'.$status, $n);
+        }
+        array_push(
+            $evidence,
+            $this->ev('rowsSubmitted', (int) $rp['totalRowsSubmitted']),
+            $this->ev('rowsProcessed', (int) $rp['rowsProcessed']),
+            $this->ev('rowsFailed', $rowsFailed),
+            $this->ev('stuckJobs', $inFlight + $previewed, 'queued, processing or previewed'),
+        );
+
+        return match (true) {
+            $failedJobs > 0 => $this->result('broken', $failedJobs.' import job(s) failed.', $evidence),
+            $previewed > 0 || $rowsFailed > 0 => $this->result('attention', 'Import jobs are awaiting confirmation or reported failed rows.', $evidence),
+            $inFlight > 0 => $this->result('pending', $inFlight.' import job(s) are queued or still processing.', $evidence),
+            default => $this->result('ok', 'Import jobs completed without failed rows.', $evidence),
+        };
+    }
+
+    /**
+     * Compares what import jobs SAY they processed against what Brain storage
+     * actually holds. Only `COUNT(*) WHERE tenant_id` — the table is huge and
+     * payload-heavy, so no GROUP BY.
+     *
+     * @param  array<string, mixed>  $rp
+     * @return array<string, mixed>
+     */
+    private function stageStorage(string $tenantId, array $rp): array
+    {
+        $processed = ($rp['supported'] ?? false) === true ? (int) $rp['rowsProcessed'] : 0;
+        $hasJobs = ($rp['supported'] ?? false) === true;
+
+        // WHERE AN IMPORT LANDS DEPENDS ON ITS entity_type. A `signal` import is
+        // written as Signals + Evidence and never touches operational records, so
+        // comparing its rows to hpbrain_operational_records flagged healthy
+        // tenants as broken. Only the other entity types (datasets, operational
+        // record imports) are expected to produce operational records.
+        $signalRows = 0;
+        if ($hasJobs) {
+            $signalRows = (int) DB::table('hpbrain_import_jobs')
+                ->where('tenant_id', $tenantId)->where('entity_type', 'signal')->sum('processed_rows');
+        }
+        $recordRows = max(0, $processed - $signalRows);
+
+        $records = Schema::hasTable('hpbrain_operational_records')
+            ? (int) DB::table('hpbrain_operational_records')->where('tenant_id', $tenantId)->count()
+            : null;
+        $signals = Schema::hasTable('hpbrain_signals')
+            ? (int) DB::table('hpbrain_signals')->where('tenant_id', $tenantId)->count()
+            : null;
+
+        $evidence = [
+            $this->ev('rowsProcessedByImportJobs', $processed),
+            $this->ev('rowsFromRecordImports', $recordRows, 'Dataset and operational-record imports: expected to be stored as operational records.'),
+            $this->ev('rowsFromSignalImports', $signalRows, 'Signal imports: stored as signals and evidence, not operational records.'),
+            $this->ev('operationalRecords', $records, $records === null ? 'Table not present.' : null),
+            $this->ev('signalsStored', $signals, $signals === null ? 'Table not present.' : null),
+        ];
+        foreach (['hpbrain_students' => 'students', 'hpbrain_people' => 'people', 'hpbrain_organization_units' => 'departments'] as $table => $label) {
+            if (Schema::hasTable($table)) {
+                $n = (int) DB::table($table)->where('tenant_id', $tenantId)->count();
+                if ($n > 0) {
+                    $evidence[] = $this->ev($label, $n, $label === 'students' ? 'Students arrive by import, not ERP mapping.' : null);
+                }
+            }
+        }
+
+        if ($records === null) {
+            return $this->result('unverified', 'Operational record storage could not be checked on this installation.', $evidence);
+        }
+        if ($recordRows > 0 && $records === 0) {
+            return $this->result('broken', "Import jobs report {$recordRows} rows processed from dataset or record imports, but no operational records are stored for this organization.", $evidence);
+        }
+        if ($signalRows > 0 && $signals === 0) {
+            return $this->result('broken', "Signal imports report {$signalRows} rows processed but no signals are stored for this organization.", $evidence);
+        }
+        if ($records > 0) {
+            return $this->result('ok', "{$records} operational records are stored for this organization.", $evidence);
+        }
+        if ($signalRows > 0 && $signals > 0) {
+            return $this->result('ok', 'Imported rows were stored as signals and evidence; no dataset or record import has run.', $evidence);
+        }
+
+        return $hasJobs
+            ? $this->result('pending', 'Import jobs exist but none has processed a row yet, and no records are stored.', $evidence)
+            : $this->result('not_configured', 'No import has run and no operational records are stored.', $evidence);
+    }
+
+    /** @return array<string, mixed> */
+    private function stageIntelligence(string $tenantId): array
+    {
+        $summary = $this->graph->summary($tenantId);
+
+        $counts = [
+            'signals' => (int) ($summary['signals'] ?? 0),
+            'evidence' => (int) ($summary['evidence'] ?? 0),
+            'cases' => (int) ($summary['cases'] ?? 0),
+            'recommendations' => (int) ($summary['recommendations'] ?? 0),
+            'decisions' => (int) ($summary['decisions'] ?? 0),
+        ];
+        foreach (['outcomes' => 'hpbrain_outcomes', 'learnings' => 'hpbrain_learnings'] as $label => $table) {
+            $counts[$label] = Schema::hasTable($table) ? (int) DB::table($table)->where('tenant_id', $tenantId)->count() : 0;
+        }
+
+        $evidence = [];
+        foreach ($counts as $label => $n) {
+            $evidence[] = $this->ev($label, $n);
+        }
+        $evidence[] = $this->ev('capabilities', (int) ($summary['capabilities'] ?? 0));
+
+        $lastWithRows = null;
+        $stopped = null;
+        foreach ($counts as $label => $n) {
+            if ($n > 0) {
+                $lastWithRows = $label;
+            } elseif ($stopped === null) {
+                $stopped = $lastWithRows ?? 'the start';
+            }
+        }
+        $empty = array_keys(array_filter($counts, fn (int $n): bool => $n === 0));
+        $evidence[] = $this->ev('loopStagesWithZeroRows', $empty === [] ? 'none' : implode(', ', $empty));
+
+        if (Schema::hasTable('hpbrain_event_store')) {
+            $evidence[] = $this->ev('eventsRecorded', (int) DB::table('hpbrain_event_store')->where('tenant_id', $tenantId)->count(), 'Event status is not reliably updated by the consumer, so it says nothing about consumption.');
+        }
+        $consumerNote = 'Consumer state is not tenant-scoped.';
+        $lastProcessed = Schema::hasTable('hpbrain_consumer_state') ? DB::table('hpbrain_consumer_state')->max('last_processed_at') : null;
+        $evidence[] = $this->ev('consumerLastProcessedAt', $lastProcessed === null ? null : (string) $lastProcessed, $consumerNote);
+        $recent = $lastProcessed !== null && ($ts = strtotime((string) $lastProcessed)) !== false && $ts > time() - self::CONSUMER_RECENT_HOURS * 3600;
+        $evidence[] = $this->ev('eventConsumption', $recent ? 'recent' : 'unverified', 'Unverified unless the consumer processed within '.self::CONSUMER_RECENT_HOURS.' hours.');
+
+        if (array_sum($counts) === 0) {
+            return $this->result('not_configured', 'No intelligence has been produced for this organization yet.', $evidence);
+        }
+
+        $core = array_slice($counts, 0, 5, true);
+        if ($counts['signals'] > 0 && min($core) > 0) {
+            return $this->result('ok', 'Signals flow through to decisions.', $evidence);
+        }
+
+        return $this->result('attention', 'The decision loop stops after: '.($stopped === 'the start' ? 'nothing (no signals)' : $stopped).'.', $evidence);
+    }
+
+    /** @return array<string, mixed> */
+    private function stageGraph(string $tenantId): array
+    {
+        if (! Schema::hasTable('hpbrain_kg_graph_outbox')) {
+            return $this->result('not_applicable', 'The graph outbox does not exist on this installation.', []);
+        }
+
+        $by = [];
+        foreach (self::OUTBOX_STATUSES as $status) {
+            $by[$status] = (int) DB::table('hpbrain_kg_graph_outbox')->where('tenant_id', $tenantId)->where('status', $status)->count();
+        }
+
+        $flag = fn (mixed $v): string => $v ? 'enabled' : 'disabled';
+        $writes = (bool) config('graph.sync.writes_enabled') && config('graph.driver') === 'neo4j';
+
+        $evidence = [];
+        foreach ($by as $status => $n) {
+            $evidence[] = $this->ev('outbox.'.strtolower($status), $n);
+        }
+        array_push(
+            $evidence,
+            $this->ev('outboxWrites', $flag(config('graph.sync.outbox_enabled'))),
+            $this->ev('neo4jWrites', $flag($writes), 'Needs both the neo4j driver and writes_enabled.'),
+            $this->ev('reconcile', $flag(config('graph.sync.reconcile_enabled'))),
+        );
+
+        if ($by['FAILED'] > 0) {
+            return $this->result('attention', $by['FAILED'].' graph outbox entries failed to sync.', $evidence);
+        }
+        if ($by['PENDING'] === 0) {
+            return $this->result('ok', 'No graph outbox entries are waiting.', $evidence);
+        }
+
+        return $writes
+            ? $this->result('pending', $by['PENDING'].' graph outbox entries are waiting to be drained.', $evidence)
+            : $this->result('attention', $by['PENDING'].' graph outbox entries are waiting and graph writes are disabled.', $evidence);
     }
 }

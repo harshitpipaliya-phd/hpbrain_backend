@@ -161,6 +161,36 @@ final class IngestionCommitPipelineTest extends TestCase
         self::assertSame(600, $second['skipped'], 'Skipped rows are duplicates and must be reported as such.');
     }
 
+    public function test_dataset_success_count_and_rollback_manifest_include_only_inserted_rows(): void
+    {
+        DB::table('hpbrain_data_sources')->insert([
+            'id' => 'dataset-source', 'tenant_id' => self::TENANT, 'source_key' => 'fees',
+            'source_type' => 'dataset', 'display_name' => 'Fees', 'is_active' => 1,
+            'config' => json_encode(['dataset' => 'school_fee']), 'created_by' => 'test',
+            'created_date' => '2026-01-01 00:00:00',
+        ]);
+
+        // Simulate an INSERT IGNORE collision that lands after the service's
+        // preflight query (the same outcome as a concurrent writer winning).
+        DB::statement("CREATE TRIGGER ignore_one_operational_record BEFORE INSERT ON hpbrain_operational_records WHEN NEW.natural_key = 'REF1' BEGIN SELECT RAISE(IGNORE); END");
+
+        $jobId = $this->newJob();
+        $batch = $this->batch([
+            ['Ref' => 'REF1', 'Name' => 'Student 1', 'Amount' => 40],
+            ['Ref' => 'REF2', 'Name' => 'Student 2', 'Amount' => 60],
+        ]);
+        $map = ['external_ref' => 'Ref', 'subject_ref' => 'Name', 'measure' => 'Amount'];
+
+        $result = $this->service()->commit($jobId, $batch, $map, 'actor');
+        $job = DB::table('hpbrain_import_jobs')->where('id', $jobId)->first();
+        $manifest = json_decode($job->rollback_data, true);
+
+        self::assertSame(1, $result['success']);
+        self::assertSame(1, DB::table('hpbrain_operational_records')->where('tenant_id', self::TENANT)->count());
+        self::assertSame(1, count($manifest['created_ids']['operational_records'] ?? []));
+        self::assertSame('REF2', DB::table('hpbrain_operational_records')->value('natural_key'));
+    }
+
     /** A changed value is a different observation and gets its own signal. */
     public function test_a_changed_row_is_not_treated_as_a_duplicate(): void
     {
