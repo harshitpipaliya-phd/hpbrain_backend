@@ -22,6 +22,9 @@ class AiAuditLogger
 {
     public const GOVERNANCE_REJECTED = 'governance.rejected';
 
+    /** Shared Context Graph: one Context Object was successfully assembled. */
+    public const CONTEXT_ASSEMBLED = 'context.assembled';
+
     private const SENSITIVE = [
         'password', 'user_password', 'plain_password', 'token', 'api_key',
         'authorization', 'remember_token', 'otp', 'aadhar_no', 'pan_no',

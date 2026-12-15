@@ -338,7 +338,11 @@ trait BuildsBrainSchema
         });
 
         // Includes the approval columns from 2026_07_29_000100_decision_approval,
-        // and status defaulting to 'proposed' rather than 'approved'.
+        // and status defaulting to 'proposed' rather than 'approved'. Also
+        // includes `explanation`/`trace` from 2026_01_01_001200_decision_intelligence
+        // — missing here until the Shared Context Graph suite's own decision-context
+        // test hit the exact "column added to a migration and not added here"
+        // gap this trait's own docblock already names as a recurring failure mode.
         Schema::create('hpbrain_decisions', function ($t) {
             $t->string('id', 36)->primary();
             $t->string('tenant_id', 36);
@@ -352,6 +356,8 @@ trait BuildsBrainSchema
             $t->timestamp('approved_date')->nullable();
             $t->text('approval_note')->nullable();
             $t->decimal('confidence', 6, 4)->default(0.5);
+            $t->text('explanation')->nullable();
+            $t->json('trace')->default('[]');
             $t->timestamp('created_date')->nullable();
         });
 
