@@ -6,11 +6,13 @@ namespace App\Http\Controllers\Api;
 
 use App\Domain\Ai\AiGateway;
 use App\Domain\Ai\AiRequest;
-use App\Domain\ContextGraph\ContextGraphService;
 use App\Domain\GraphRag\EvidenceCitationBuilder;
 use App\Domain\GraphRag\EvidenceOrchestrator;
 use App\Domain\GraphRag\RagEvidenceItem;
 use App\Domain\GraphRag\RagEvidenceResult;
+use App\Domain\SharedContext\ContextAssemblyContract;
+use App\Domain\SharedContext\ContextObject;
+use App\Domain\SharedContext\Rejected;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -44,6 +46,17 @@ use Throwable;
  * the ai_not_configured/ok_no_evidence/ai_call_failed/ai_response_not_json
  * branches are otherwise unchanged — this is additive, not a replacement of
  * the existing response contract.
+ *
+ * SHARED CONTEXT GRAPH — FAIL CLOSED, NEVER BROADENED. When a caller names a
+ * subject, `ContextAssemblyContract::assemble()` re-verifies it (tenant-
+ * scoped) before it reaches `EvidenceOrchestrator`. An `unauthorized` or
+ * `ambiguous_scope` rejection returns immediately — it NEVER falls through to
+ * a broader, still-answerable, subject-less retrieval; that would turn a
+ * denied request into a different one that still returns something. Only
+ * `not_found` (the entity genuinely doesn't exist — no authorization concern)
+ * falls through to the same subject-less retrieval that already runs when no
+ * subject is named at all. See
+ * `docs/context-graph/SHARED_CONTEXT_CONTRACT_V1.md`'s fail-closed rule.
  */
 final class KnowledgeAskController extends Controller
 {
@@ -52,6 +65,7 @@ final class KnowledgeAskController extends Controller
     public function ask(
         Request $request,
         string $tenantId,
+        ContextAssemblyContract $contextAssembler,
         EvidenceOrchestrator $orchestrator,
         EvidenceCitationBuilder $citationBuilder,
         AiGateway $ai,
@@ -62,14 +76,47 @@ final class KnowledgeAskController extends Controller
             return response()->json(['error' => 'query_required'], 422);
         }
 
+        // Never the raw route-bound string — EnsureTenantScope already
+        // guarantees the two match, but this is the one consistent source
+        // of truth every other call in this method should read from.
+        $verifiedTenantId = $this->tenantId($request);
+
         $subjectType = $request->input('subjectType');
         $subjectId = $request->input('subjectId');
+        $hasSubjectType = is_string($subjectType) && $subjectType !== '';
+        $hasSubjectId = is_string($subjectId) && $subjectId !== '';
 
-        $options = (is_string($subjectType) && in_array($subjectType, ContextGraphService::SUBJECT_TYPES, true) && is_string($subjectId) && $subjectId !== '')
-            ? ['subjectType' => $subjectType, 'subjectId' => $subjectId]
-            : [];
+        $options = [];
 
-        $evidence = $orchestrator->build($tenantId, $query, $options);
+        if ($hasSubjectType || $hasSubjectId) {
+            $context = $contextAssembler->assemble([
+                'tenant_id' => $verifiedTenantId,
+                'user_id' => $this->actorId($request),
+                'role' => $request->attributes->get('auth.role'),
+                'entity_type' => $hasSubjectType ? $subjectType : null,
+                'entity_id' => $hasSubjectId ? $subjectId : null,
+            ]);
+
+            if ($context instanceof Rejected) {
+                $failClosedResponse = $this->failClosedResponse($context, $query);
+
+                if ($failClosedResponse !== null) {
+                    return $failClosedResponse;
+                }
+
+                // Rejected::NOT_FOUND only, reaching here: the entity
+                // genuinely doesn't exist, which is not an authorization
+                // concern. $options stays [] — general, non-entity-specific
+                // retrieval proceeds, the same baseline as no subject named
+                // at all. Never a "broadened" scope: it's the same scope
+                // this exact request would have had if no subject had been
+                // given in the first place.
+            } else {
+                $options = $this->optionsFromContext($context);
+            }
+        }
+
+        $evidence = $orchestrator->build($verifiedTenantId, $query, $options);
         $documents = $this->toLegacyDocuments($evidence);
 
         if (! $ai->isConfigured()) {
@@ -83,7 +130,7 @@ final class KnowledgeAskController extends Controller
 
         try {
             $response = $ai->completeWithRag(
-                $tenantId,
+                $verifiedTenantId,
                 $this->actorId($request),
                 self::SERVICE,
                 new AiRequest(
@@ -142,6 +189,53 @@ final class KnowledgeAskController extends Controller
             'conflicts' => array_map(static fn ($c) => $c->toArray(), $evidence->conflicts),
             'retrievalTraceId' => $evidence->retrievalTraceId,
         ]);
+    }
+
+    /**
+     * `unauthorized`/`ambiguous_scope` → an explicit, immediate rejection —
+     * never a fallback to broader retrieval. `null` return means "not one
+     * of those two" (i.e. `not_found`), which the caller handles by falling
+     * through instead.
+     */
+    private function failClosedResponse(Rejected $context, string $query): ?JsonResponse
+    {
+        return match ($context->reason) {
+            Rejected::UNAUTHORIZED => response()->json([
+                'query' => $query,
+                'documentsFound' => 0,
+                'answer' => null,
+                'answerStatus' => 'unauthorized_entity',
+                'sources' => [],
+            ], 403),
+            Rejected::AMBIGUOUS_SCOPE => response()->json([
+                'query' => $query,
+                'documentsFound' => 0,
+                'answer' => null,
+                'answerStatus' => 'ambiguous_scope',
+                'sources' => [],
+            ], 422),
+            default => null,
+        };
+    }
+
+    /**
+     * The tenant-re-verified subject, plus the additive fields
+     * `EvidenceOrchestrator::build()` already accepts (role/roleCategory/
+     * module/situation) — recorded for provenance, never used to filter or
+     * re-rank retrieval.
+     *
+     * @return array{subjectType?: string, subjectId?: string, role?: string, roleCategory?: string, module?: string, situation?: string}
+     */
+    private function optionsFromContext(ContextObject $context): array
+    {
+        return array_filter([
+            'subjectType' => $context->entityType,
+            'subjectId' => $context->entityId,
+            'role' => $context->role,
+            'roleCategory' => $context->roleCategory,
+            'module' => $context->module,
+            'situation' => $context->situation,
+        ], static fn (mixed $value): bool => $value !== null);
     }
 
     private const SCHEMA = [

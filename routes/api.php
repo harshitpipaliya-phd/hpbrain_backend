@@ -31,6 +31,7 @@ use App\Http\Controllers\Api\CaseSignalEvidenceController;
 use App\Http\Controllers\Api\CompetencyController;
 use App\Http\Controllers\Api\ConfigVersionController;
 use App\Http\Controllers\Api\ContextController;
+use App\Http\Controllers\Api\SharedContextController;
 use App\Http\Controllers\Api\ConversationController;
 use App\Http\Controllers\Api\DashboardController;
 use App\Http\Controllers\Api\DashboardWidgetController;
@@ -264,6 +265,18 @@ Route::prefix('v1')->group(function () {
           Assistant calls it when it opens over an object.
         */
         Route::get('context/{tenantId}', [ContextController::class, 'show']);
+
+        /*
+          SHARED CONTEXT GRAPH — the versioned Context Object (identity,
+          role/permissions, selected entity's knowledge refs, decision
+          context), per `app/Domain/SharedContext`. A separate endpoint from
+          `context/{tenantId}` above rather than an extension of it: that one
+          is a stable, already-tested five-layer screen-facts shape, and
+          changing its response shape to carry this too would risk every
+          existing consumer. Same `permission:read` floor, same reasoning —
+          nothing here a Viewer could not already read elsewhere.
+        */
+        Route::get('shared-context/{tenantId}', [SharedContextController::class, 'show']);
 
         // The Organizational Intelligence Loop, in stage order.
         Route::get('signals/{tenantId}', [SignalController::class, 'index']);

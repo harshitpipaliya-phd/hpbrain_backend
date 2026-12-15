@@ -9,6 +9,8 @@ use App\Domain\Graph\GraphQueryPort;
 use App\Domain\Graph\Neo4jGraphAdapter;
 use App\Domain\Intelligence\OrganizationDataProfiler;
 use App\Domain\School\DatasetRegistry;
+use App\Domain\SharedContext\ContextAssembler;
+use App\Domain\SharedContext\ContextAssemblyContract;
 use App\Services\TenantScopedCache;
 use Illuminate\Support\ServiceProvider;
 
@@ -79,5 +81,10 @@ final class IntelligenceServiceProvider extends ServiceProvider
                 default => $app->make(GraphProjection::class),
             };
         });
+
+        // Shared Context Graph — one implementation today, bound to the
+        // interface so callers (SharedContextController, future GraphRag
+        // callers) never depend on the concrete class.
+        $this->app->bind(ContextAssemblyContract::class, ContextAssembler::class);
     }
 }

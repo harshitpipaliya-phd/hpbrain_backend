@@ -65,7 +65,17 @@ final class EvidenceOrchestrator
     }
 
     /**
-     * @param  array{subjectType?: string, subjectId?: string}  $options
+     * Shared Context Graph integration contract: a caller holding a
+     * `ContextObject` (`App\Domain\SharedContext`) may pass its
+     * `entityType`/`entityId` as `subjectType`/`subjectId` unchanged — the
+     * two shapes already line up, no adapter needed. `role`/`roleCategory`/
+     * `module`/`situation` are accepted ADDITIVELY: when present, they are
+     * recorded on the `evidence.retrieved` audit row for governance/
+     * provenance ("what context was this retrieval made under"), and
+     * nothing else. They never filter, re-rank or otherwise change which
+     * evidence is retrieved — omitting them is exactly today's behavior.
+     *
+     * @param  array{subjectType?: string, subjectId?: string, role?: string, roleCategory?: string, module?: string, situation?: string}  $options
      */
     public function build(string $tenantId, string $query, array $options = []): RagEvidenceResult
     {
@@ -101,6 +111,13 @@ final class EvidenceOrchestrator
         $conflicts = self::detectConflicts($items);
         $traceId = Uuid::uuid4()->toString();
 
+        $requestContext = array_filter([
+            'role' => $options['role'] ?? null,
+            'roleCategory' => $options['roleCategory'] ?? null,
+            'module' => $options['module'] ?? null,
+            'situation' => $options['situation'] ?? null,
+        ], static fn (mixed $v): bool => $v !== null);
+
         $this->auditLogger->record('evidence.retrieved', null, [
             'tenant_id' => $tenantId,
             'actor_type' => 'system',
@@ -114,6 +131,7 @@ final class EvidenceOrchestrator
                     static fn (RagEvidenceItem $i): string => $i->retrievalMethod,
                     $items,
                 ))),
+                ...($requestContext === [] ? [] : ['requestContext' => $requestContext]),
             ],
         ]);
 
