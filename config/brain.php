@@ -211,6 +211,31 @@ return [
         'state_ttl_seconds' => 600,
     ],
 
+    // Microsoft 365 connectors (SharePoint files, Outlook mail + calendar) via
+    // Microsoft Graph, delegated READ-ONLY permissions. The Entra ID app
+    // (client id / secret / directory) is normally entered in the app per
+    // organization and stored encrypted; the values here are an optional
+    // server-wide fallback and are blank by default.
+    'microsoft' => [
+        'client_id'       => env('MICROSOFT_CLIENT_ID'),
+        'client_secret'   => env('MICROSOFT_CLIENT_SECRET'),
+        // GUID, domain name, or common|organizations|consumers.
+        'directory'       => env('MICROSOFT_DIRECTORY', 'organizations'),
+        // Optional override; normally empty and url('/api/v1/microsoft/callback') is used.
+        'redirect_uri'    => env('MICROSOFT_REDIRECT_URI'),
+        'frontend_url'    => env('MICROSOFT_FRONTEND_URL', env('CORS_ORIGIN', 'http://localhost:5173')),
+        // Incremental, read-only scopes: each service asks only for its own.
+        'scopes' => [
+            'sharepoint' => 'offline_access User.Read Sites.Read.All Files.Read.All',
+            'outlook'    => 'offline_access User.Read Mail.Read Calendars.Read',
+        ],
+        'max_files'          => 2000,
+        'max_messages'       => 2000,
+        'max_events'         => 1000,
+        'text_excerpt_chars' => 4000,
+        'state_ttl_seconds'  => 600,
+    ],
+
     'db_connector' => [
         // Native drivers the connector may use. A driver is only OFFERED when its
         // PDO extension is also loaded on this server.

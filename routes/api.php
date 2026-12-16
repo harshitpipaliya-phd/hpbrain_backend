@@ -52,6 +52,7 @@ use App\Http\Controllers\Api\IndustryController;
 use App\Http\Controllers\Api\IndustryTemplateController;
 use App\Http\Controllers\Api\DatabaseConnectorController;
 use App\Http\Controllers\Api\GoogleDriveController;
+use App\Http\Controllers\Api\MicrosoftController;
 use App\Http\Controllers\Api\IngestionController;
 use App\Http\Controllers\Api\IntelligenceOverviewController;
 use App\Http\Controllers\Api\KasbaController;
@@ -150,6 +151,9 @@ Route::prefix('v1')->group(function () {
     // Google Drive OAuth callback: reached by Google's browser redirect, so it
     // carries no Authorization header. It trusts only the signed, expiring state.
     Route::get('google-drive/callback', [GoogleDriveController::class, 'callback'])->middleware('throttle:30,1');
+
+    // Microsoft 365 OAuth callback: same reasoning — only the encrypted, expiring state is trusted.
+    Route::get('microsoft/callback', [MicrosoftController::class, 'callback'])->middleware('throttle:30,1');
 
     // Self-service organization signup. Creates a TENANT, so it is throttled
     // harder than login: a login attempt costs one row read, while this one
@@ -969,6 +973,24 @@ Route::prefix('v1')->group(function () {
         Route::put('google-drive/folder', [GoogleDriveController::class, 'chooseFolder'])->middleware('permission:settings.manage');
         Route::post('google-drive/sync', [GoogleDriveController::class, 'sync'])->middleware('permission:settings.manage'); // overlap refused by DriveService::markQueued
         Route::delete('google-drive', [GoogleDriveController::class, 'destroy'])->middleware('permission:settings.manage');
+
+        // ---- Microsoft 365 connectors (SharePoint, Outlook) -------------------
+        // {service} is checked in MicrosoftService (anything but sharepoint|outlook is a 404 after the permission check). No throttle on
+        // connect/sync: unnamed throttles share one counter per user; overlap is refused by
+        // MicrosoftService::markQueued. The read-only browsing routes carry no throttle either: the shared
+        // per-user counter would starve other throttled routes (SecurityMatrixTest sweeps every permissioned route).
+        Route::get('microsoft', [MicrosoftController::class, 'show'])->middleware('permission:settings.manage');
+        Route::put('microsoft/credentials', [MicrosoftController::class, 'saveCredentials'])->middleware('permission:settings.manage');
+        Route::delete('microsoft/credentials', [MicrosoftController::class, 'clearCredentials'])->middleware('permission:settings.manage');
+        Route::get('microsoft/sharepoint/sites', [MicrosoftController::class, 'sites'])->middleware('permission:settings.manage');
+        Route::get('microsoft/sharepoint/sites/{siteId}/drives', [MicrosoftController::class, 'drives'])->middleware('permission:settings.manage');
+        Route::get('microsoft/sharepoint/drives/{driveId}/folders', [MicrosoftController::class, 'folders'])->middleware('permission:settings.manage');
+        Route::put('microsoft/sharepoint/scope', [MicrosoftController::class, 'chooseSharePointScope'])->middleware('permission:settings.manage');
+        Route::get('microsoft/outlook/folders', [MicrosoftController::class, 'mailFolders'])->middleware('permission:settings.manage');
+        Route::put('microsoft/outlook/scope', [MicrosoftController::class, 'chooseOutlookScope'])->middleware('permission:settings.manage');
+        Route::post('microsoft/{service}/connect', [MicrosoftController::class, 'connect'])->middleware('permission:settings.manage');
+        Route::post('microsoft/{service}/sync', [MicrosoftController::class, 'sync'])->middleware('permission:settings.manage');
+        Route::delete('microsoft/{service}', [MicrosoftController::class, 'destroy'])->middleware('permission:settings.manage');
 
         // ---- Universal SQL Database Connector ---------------------------------
         // No route carries a tenant id: the tenant is the verified token's.

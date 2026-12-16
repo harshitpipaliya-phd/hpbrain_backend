@@ -416,3 +416,27 @@ Additive top-level key on the coverage response (all pre-existing keys unchanged
 - No percentages. `health` counts stages; `countedStages` excludes `not_applicable`, `unverified` and `not_configured`.
 - A stage whose probe throws becomes `unverified` with an evidence row `error` = exception class name only (never the message).
 - `connection` reflects registry state only (no live connection test). `intelligence` reports event consumption as `unverified` unless the consumer processed within 24 hours; event `status` is not treated as proof of non-consumption.
+
+## Microsoft 365 connectors — `/api/v1/microsoft/*`
+
+SharePoint and Outlook via Microsoft Graph (read-only, delegated). Full detail: `docs/MICROSOFT-CONNECTORS.md`. Every route needs `settings.manage` and takes the tenant from the token, except the public `GET microsoft/callback`. `{service}` is `sharepoint` or `outlook` (anything else: 404). Errors are `{ "error": "<code>", "message": "<safe text>" }`; codes include `not_configured` 409, `migration_pending` 409, `not_connected` 404, `no_scope` 422, `sync_active` 409, `bad_id` 422, `reauthorize` 401, `rate_limited` 429, `microsoft_unavailable` 502.
+
+| Route | Result |
+|---|---|
+| `GET microsoft` | `{ ready, configured, credentials: { source: 'app'\|'server'\|null, client_id, directory, can_save }, redirect_uri, services: { sharepoint: Connection\|null, outlook: Connection\|null } }` (the secret is never returned) |
+| `PUT microsoft/credentials` `{ client_id, client_secret(min 8, no whitespace), directory? }` | same as `GET microsoft`; a changed client id or directory sets existing connections to `reauthorize` |
+| `DELETE microsoft/credentials` | same as `GET microsoft` |
+| `POST microsoft/{service}/connect` | `{ url }` (Microsoft sign-in; state binds tenant + user + service, 10 min) |
+| `GET microsoft/callback` (public) | redirect to the frontend `/?microsoft=connected\|denied\|error&service=<service>` (`&reason=<code>` on error) |
+| `GET microsoft/sharepoint/sites?search=` (min 2 chars) | `{ sites: [{ id, name, web_url }] }` |
+| `GET microsoft/sharepoint/sites/{siteId}/drives` | `{ drives: [{ id, name, drive_type, web_url }] }` |
+| `GET microsoft/sharepoint/drives/{driveId}/folders?parent=` | `{ parent, folders: [{ id, name }] }` (folders only; `parent` defaults to `root`) |
+| `PUT microsoft/sharepoint/scope` `{ site_id, site_name, drive_id, drive_name, folder_id?, folder_name?, folder_path? }` | `{ connection }`; drive/folder are verified with Graph and the saved names/path come from Graph |
+| `GET microsoft/outlook/folders` | `{ folders: [{ id, name, total }] }` |
+| `PUT microsoft/outlook/scope` `{ folder_ids: string[1..10], include_calendar: bool, days_back: 30\|90\|180\|365 }` | `{ connection }` |
+| `POST microsoft/{service}/sync` | 202 `{ connection }` (queues `RunMicrosoftSyncJob`; 422 `no_scope`; 409 `sync_active`) |
+| `DELETE microsoft/{service}` | `{ disconnected: true }` (deletes token and delta state; nothing is revoked at Microsoft) |
+
+Ids are limited to `[A-Za-z0-9,._!$=-]`, max 256 characters (422 otherwise).
+
+`Connection` = `{ id, service, account_email, account_name, scope: object|null, status: 'connected'|'syncing'|'reauthorize'|'error', status_message, last_sync_at, last_sync_status, last_sync_message, record_count, created_date }`. `last_sync_message` carries honest notes: skipped private/draft items, "N removed upstream (kept in Brain; removals are not propagated).", "a full resync was done", limit truncation.
