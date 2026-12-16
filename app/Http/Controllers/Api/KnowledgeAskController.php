@@ -6,6 +6,10 @@ namespace App\Http\Controllers\Api;
 
 use App\Domain\Ai\AiGateway;
 use App\Domain\Ai\AiRequest;
+use App\Domain\AiIntelligence\Support\AiAuditLogger;
+use App\Domain\Authorization\Role;
+use App\Domain\GraphRag\EvidenceBudget;
+use App\Domain\GraphRag\EvidenceBudgetEnforcer;
 use App\Domain\GraphRag\EvidenceCitationBuilder;
 use App\Domain\GraphRag\EvidenceOrchestrator;
 use App\Domain\GraphRag\RagEvidenceItem;
@@ -68,8 +72,12 @@ final class KnowledgeAskController extends Controller
         ContextAssemblyContract $contextAssembler,
         EvidenceOrchestrator $orchestrator,
         EvidenceCitationBuilder $citationBuilder,
+        EvidenceBudgetEnforcer $budgetEnforcer,
+        AiAuditLogger $auditLogger,
         AiGateway $ai,
     ): JsonResponse {
+        $requestStartedAt = microtime(true);
+
         $query = trim((string) $request->input('query', ''));
 
         if ($query === '') {
@@ -81,12 +89,24 @@ final class KnowledgeAskController extends Controller
         // of truth every other call in this method should read from.
         $verifiedTenantId = $this->tenantId($request);
 
+        // Baseline role/roleCategory, resolved unconditionally — previously
+        // only the subject-named branch below ever populated these, so the
+        // common no-subject request never carried a roleCategory into
+        // EvidenceOrchestrator::build() at all. The subject-named branch's
+        // optionsFromContext() still runs afterward and overwrites these
+        // with the same values plus the subject fields — no behavior change
+        // there.
+        $callerRole = $request->attributes->get('auth.role');
+
+        $options = array_filter([
+            'role' => $callerRole,
+            'roleCategory' => Role::tryFromName($callerRole)?->category(),
+        ], static fn (mixed $value): bool => $value !== null);
+
         $subjectType = $request->input('subjectType');
         $subjectId = $request->input('subjectId');
         $hasSubjectType = is_string($subjectType) && $subjectType !== '';
         $hasSubjectId = is_string($subjectId) && $subjectId !== '';
-
-        $options = [];
 
         if ($hasSubjectType || $hasSubjectId) {
             $context = $contextAssembler->assemble([
@@ -117,6 +137,7 @@ final class KnowledgeAskController extends Controller
         }
 
         $evidence = $orchestrator->build($verifiedTenantId, $query, $options);
+        $evidence = $this->escalateBudgetIfRoundTripAtRisk($evidence, $verifiedTenantId, $requestStartedAt, $budgetEnforcer, $auditLogger);
         $documents = $this->toLegacyDocuments($evidence);
 
         if (! $ai->isConfigured()) {
@@ -125,6 +146,8 @@ final class KnowledgeAskController extends Controller
                 'documentsFound' => count($documents),
                 'answer' => null,
                 'answerStatus' => 'ai_not_configured',
+                'truncated' => $evidence->truncated,
+                'truncationReasons' => $evidence->truncationReasons,
             ]);
         }
 
@@ -151,6 +174,8 @@ final class KnowledgeAskController extends Controller
                 'documentsFound' => count($documents),
                 'answer' => null,
                 'answerStatus' => 'ai_call_failed',
+                'truncated' => $evidence->truncated,
+                'truncationReasons' => $evidence->truncationReasons,
             ]);
         }
 
@@ -163,6 +188,8 @@ final class KnowledgeAskController extends Controller
                 'answer' => null,
                 'answerStatus' => 'ok_no_evidence',
                 'sources' => [],
+                'truncated' => $evidence->truncated,
+                'truncationReasons' => $evidence->truncationReasons,
             ]);
         }
 
@@ -174,6 +201,8 @@ final class KnowledgeAskController extends Controller
                 'documentsFound' => count($documents),
                 'answer' => null,
                 'answerStatus' => 'ai_response_not_json',
+                'truncated' => $evidence->truncated,
+                'truncationReasons' => $evidence->truncationReasons,
             ]);
         }
 
@@ -186,6 +215,8 @@ final class KnowledgeAskController extends Controller
             'answer' => trim((string) $json['answer']),
             'answerStatus' => count($documents) === 0 ? 'ok_no_evidence' : 'ok',
             'sources' => $this->sources($citationResult['citations']),
+            'truncated' => $evidence->truncated,
+            'truncationReasons' => $evidence->truncationReasons,
             'conflicts' => array_map(static fn ($c) => $c->toArray(), $evidence->conflicts),
             'retrievalTraceId' => $evidence->retrievalTraceId,
         ]);
@@ -236,6 +267,78 @@ final class KnowledgeAskController extends Controller
             'module' => $context->module,
             'situation' => $context->situation,
         ], static fn (mixed $value): bool => $value !== null);
+    }
+
+    /**
+     * Generation-phase escalation of the end-to-end wall-clock budget.
+     * `EvidenceOrchestrator::build()` already enforces its own
+     * retrieval-phase budgets; this catches the case where retrieval alone
+     * was fast but has already used more than half the total round-trip
+     * budget, so proceeding to generation with the full evidence set risks
+     * blowing it. Re-trims to the degraded cap before the prompt is built —
+     * trim and still answer, never reject outright.
+     */
+    private function escalateBudgetIfRoundTripAtRisk(
+        RagEvidenceResult $evidence,
+        string $tenantId,
+        float $requestStartedAt,
+        EvidenceBudgetEnforcer $budgetEnforcer,
+        AiAuditLogger $auditLogger,
+    ): RagEvidenceResult {
+        $budget = EvidenceBudget::fromConfig();
+        $elapsedMs = (int) round((microtime(true) - $requestStartedAt) * 1000);
+
+        if ($elapsedMs <= intdiv($budget->maxRoundTripWallClockMs, 2) || count($evidence->items) <= $budget->degradedItems) {
+            return $evidence;
+        }
+
+        $outcome = $budgetEnforcer->apply(
+            $evidence->items,
+            $budget,
+            $budget->degradedItems,
+            ['generation_wall_clock_budget_at_risk'],
+        );
+
+        $survivingEvidenceIds = array_flip(array_map(
+            static fn (RagEvidenceItem $i): string => $i->evidenceId,
+            $outcome->items,
+        ));
+
+        $conflicts = array_values(array_filter(
+            $evidence->conflicts,
+            static function ($conflict) use ($survivingEvidenceIds): bool {
+                foreach ($conflict->conflictingEvidenceIds as $id) {
+                    if (! isset($survivingEvidenceIds[$id])) {
+                        return false;
+                    }
+                }
+
+                return true;
+            },
+        ));
+
+        $auditLogger->record(AiAuditLogger::EVIDENCE_TRUNCATED, null, [
+            'tenant_id' => $tenantId,
+            'actor_type' => 'system',
+            'related_type' => 'RagEvidenceResult',
+            'related_id' => $evidence->retrievalTraceId,
+            'payload' => [
+                'reasons' => $outcome->truncationReasons,
+                'droppedEvidenceIds' => $outcome->droppedEvidenceIds,
+                'originalItemCount' => $outcome->originalItemCount,
+                'survivingItemCount' => count($outcome->items),
+                'estimatedTokens' => $outcome->estimatedTokens,
+                'stage' => 'generation_escalation',
+            ],
+        ]);
+
+        return new RagEvidenceResult(
+            $outcome->items,
+            $conflicts,
+            $evidence->retrievalTraceId,
+            true,
+            array_values(array_unique([...$evidence->truncationReasons, ...$outcome->truncationReasons])),
+        );
     }
 
     private const SCHEMA = [

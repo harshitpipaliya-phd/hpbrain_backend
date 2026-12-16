@@ -61,6 +61,8 @@ final class EvidenceOrchestrator
         private readonly GraphQueryPort $graph,
         private readonly ContextGraphService $context,
         private readonly AiAuditLogger $auditLogger,
+        private readonly EvidenceAccessGate $accessGate,
+        private readonly EvidenceBudgetEnforcer $budgetEnforcer,
     ) {
     }
 
@@ -79,6 +81,8 @@ final class EvidenceOrchestrator
      */
     public function build(string $tenantId, string $query, array $options = []): RagEvidenceResult
     {
+        $retrievalStartedAt = microtime(true);
+
         $documents = $this->graphRag->build($tenantId, $query, $options);
 
         $retrievalIndex = $this->retrievalIndex($tenantId, $query);
@@ -108,6 +112,30 @@ final class EvidenceOrchestrator
             $items[] = $item;
         }
 
+        // Gap A: role-category gate, over already-retrieved items — never a
+        // new query, never a re-ranking. See EvidenceAccessGate's own
+        // docblock for why only hpbrain_eso_definitions has a floor today.
+        $accessResult = $this->accessGate->apply($items, $options['roleCategory'] ?? null);
+        $items = $accessResult['items'];
+
+        // Gap B: trim-and-answer budgets. A retrieval phase that already ran
+        // long gets the smaller degraded cap, so a slow retrieval degrades
+        // to a fast, partial answer rather than a slow, complete one.
+        $budget = EvidenceBudget::fromConfig();
+        $retrievalElapsedMs = (int) round((microtime(true) - $retrievalStartedAt) * 1000);
+        $overRetrievalTime = $retrievalElapsedMs > $budget->maxRetrievalWallClockMs;
+
+        $budgetOutcome = $this->budgetEnforcer->apply(
+            $items,
+            $budget,
+            $overRetrievalTime ? $budget->degradedItems : $budget->maxItems,
+            $overRetrievalTime ? ['retrieval_wall_clock_exceeded'] : [],
+        );
+        $items = $budgetOutcome->items;
+
+        // Conflicts are detected only on final survivors: a conflict
+        // involving an item the budget/access gate already trimmed away is
+        // unaddressable by the caller and would be confusing to surface.
         $conflicts = self::detectConflicts($items);
         $traceId = Uuid::uuid4()->toString();
 
@@ -132,10 +160,27 @@ final class EvidenceOrchestrator
                     $items,
                 ))),
                 ...($requestContext === [] ? [] : ['requestContext' => $requestContext]),
+                ...($accessResult['deniedEvidenceIds'] === [] ? [] : ['accessDenied' => $accessResult['deniedEvidenceIds']]),
             ],
         ]);
 
-        return new RagEvidenceResult($items, $conflicts, $traceId);
+        if ($budgetOutcome->truncated) {
+            $this->auditLogger->record(AiAuditLogger::EVIDENCE_TRUNCATED, null, [
+                'tenant_id' => $tenantId,
+                'actor_type' => 'system',
+                'related_type' => 'RagEvidenceResult',
+                'related_id' => $traceId,
+                'payload' => [
+                    'reasons' => $budgetOutcome->truncationReasons,
+                    'droppedEvidenceIds' => $budgetOutcome->droppedEvidenceIds,
+                    'originalItemCount' => $budgetOutcome->originalItemCount,
+                    'survivingItemCount' => count($items),
+                    'estimatedTokens' => $budgetOutcome->estimatedTokens,
+                ],
+            ]);
+        }
+
+        return new RagEvidenceResult($items, $conflicts, $traceId, $budgetOutcome->truncated, $budgetOutcome->truncationReasons);
     }
 
     /**
@@ -216,11 +261,12 @@ final class EvidenceOrchestrator
             tenantId: $tenantId,
             sourceType: 'GraphQueryPort::reasoningTrail',
             sourceId: $id,
+            graphNodeIds: [$id],
+            graphRelationshipIds: $graphIndex[$id]['relationshipIds'] ?? [],
+            graphPath: $graphIndex[$id]['path'] ?? null,
             evidenceContent: $content,
             relevanceScore: $score,
             retrievalMethod: 'graph_traversal',
-            graphNodeIds: [$id],
-            graphRelationshipIds: $graphIndex[$id]['relationshipIds'] ?? [],
             provenanceMetadata: $provenance,
         );
     }
@@ -264,10 +310,18 @@ final class EvidenceOrchestrator
     /**
      * GraphQueryPort::search()/reasoningTrail() called directly (mirroring
      * GraphRagContextBuilder::graphDocuments(), which is private) solely to
-     * recover each step's reaching relationship id — never to re-derive
-     * content, which still comes only from GraphRagContextBuilder::build().
+     * recover each step's reaching relationship id, and (Gap C) the ordered
+     * walk itself as `graphPath` — never to re-derive content, which still
+     * comes only from GraphRagContextBuilder::build().
      *
-     * @return array<string, array{relationshipIds: array<int,string>}>
+     * `path` reports the order reasoningTrail() itself walked the node in
+     * (BFS, confirmed in GraphProjection::reasoningTrail()/
+     * Neo4jGraphAdapter::reasoningTrail() — each step dequeues one node and
+     * appends all its neighbours at the same step), never a claim of "the
+     * shortest route from origin." Honest about what the underlying call
+     * actually promises, same spirit as this file's other docblocks.
+     *
+     * @return array<string, array{relationshipIds: array<int,string>, path: array{origin: array{label:string,id:string}, steps: array<int, array{step:int,label:string,id:string,relationship:mixed}>}}>
      */
     private function graphIndex(string $tenantId, string $query): array
     {
@@ -298,6 +352,8 @@ final class EvidenceOrchestrator
                 $edgesByPair[$edge['to'].'|'.$edge['from']] = $edge;
             }
 
+            $origin = ['label' => $label, 'id' => $id];
+            $pathSoFar = [];
             $previousKey = null;
 
             foreach ($trail['trail'] ?? [] as $step) {
@@ -313,7 +369,18 @@ final class EvidenceOrchestrator
                     }
                 }
 
-                $index[$stepId] = ['relationshipIds' => $relationshipIds];
+                $pathSoFar[] = [
+                    'step' => (int) ($step['step'] ?? count($pathSoFar)),
+                    'label' => (string) ($step['label'] ?? ''),
+                    'id' => $stepId,
+                    'relationship' => $step['relationship'] ?? null,
+                ];
+
+                $index[$stepId] = [
+                    'relationshipIds' => $relationshipIds,
+                    // Snapshot: origin through THIS node, inclusive.
+                    'path' => ['origin' => $origin, 'steps' => $pathSoFar],
+                ];
                 $previousKey = $key;
             }
         }

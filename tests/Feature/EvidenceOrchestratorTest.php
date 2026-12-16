@@ -318,4 +318,184 @@ final class EvidenceOrchestratorTest extends TestCase
 
         self::assertSame([], EvidenceOrchestrator::detectConflicts([$a, $b]), 'absent tagging must never be guessed at');
     }
+
+    // --- Gap A: lightweight role-category evidence gate ---
+
+    public function test_eso_definitions_are_denied_for_viewer_and_allowed_for_staff_and_admin(): void
+    {
+        $marker = 'access-gate-eso-marker';
+
+        DB::table('hpbrain_eso_definitions')->insert([
+            'id' => Uuid::uuid4()->toString(), 'tenant_id' => self::TENANT_A,
+            'eso_code' => 'ESO-ACCESS-GATE', 'name' => $marker,
+        ]);
+
+        $denied = $this->orchestrator()->build(self::TENANT_A, $marker, ['roleCategory' => 'viewer']);
+        self::assertSame([], $denied->items, 'viewer must never see an ESO definition via evidence retrieval');
+
+        $staffResult = $this->orchestrator()->build(self::TENANT_A, $marker, ['roleCategory' => 'staff']);
+        self::assertNotEmpty($staffResult->items, 'staff meets the floor and must see it');
+        self::assertSame('organizational_memory', $staffResult->items[0]->evidenceType);
+        self::assertSame('hpbrain_eso_definitions', $staffResult->items[0]->sourceType);
+
+        $adminResult = $this->orchestrator()->build(self::TENANT_A, $marker, ['roleCategory' => 'admin']);
+        self::assertNotEmpty($adminResult->items, 'admin exceeds the floor and must see it');
+    }
+
+    public function test_a_missing_role_category_is_treated_as_viewer_fail_closed(): void
+    {
+        $marker = 'access-gate-fail-closed-marker';
+
+        DB::table('hpbrain_eso_definitions')->insert([
+            'id' => Uuid::uuid4()->toString(), 'tenant_id' => self::TENANT_A,
+            'eso_code' => 'ESO-FAIL-CLOSED', 'name' => $marker,
+        ]);
+
+        $result = $this->orchestrator()->build(self::TENANT_A, $marker);
+
+        self::assertSame([], $result->items, 'an absent roleCategory must rank as viewer, not as trusted/unrestricted');
+    }
+
+    public function test_an_access_denial_is_recorded_on_the_evidence_retrieved_audit_row(): void
+    {
+        $marker = 'access-gate-audit-marker';
+
+        DB::table('hpbrain_eso_definitions')->insert([
+            'id' => Uuid::uuid4()->toString(), 'tenant_id' => self::TENANT_A,
+            'eso_code' => 'ESO-AUDIT', 'name' => $marker,
+        ]);
+
+        $result = $this->orchestrator()->build(self::TENANT_A, $marker, ['roleCategory' => 'viewer']);
+
+        $row = DB::table('hpbrain_ai_audit_logs')
+            ->where('tenant_id', self::TENANT_A)
+            ->where('event_type', 'evidence.retrieved')
+            ->where('related_id', $result->retrievalTraceId)
+            ->first();
+
+        self::assertNotNull($row);
+        $payload = json_decode((string) $row->payload, true);
+        self::assertArrayHasKey('accessDenied', $payload);
+        self::assertNotEmpty($payload['accessDenied']);
+    }
+
+    public function test_a_source_type_with_no_declared_floor_is_never_denied_regardless_of_role_category(): void
+    {
+        $marker = 'access-gate-no-floor-marker';
+        $assetId = Uuid::uuid4()->toString();
+
+        DB::table('hpbrain_knowledge_assets')->insert([
+            'id' => $assetId, 'tenant_id' => self::TENANT_A,
+            'title' => $marker, 'category' => 'policy',
+            'content' => 'Document body mentioning '.$marker.'.',
+            'created_by' => 'system', 'created_date' => '2026-08-01 00:00:00',
+        ]);
+
+        $result = $this->orchestrator()->build(self::TENANT_A, $marker, ['roleCategory' => 'viewer']);
+
+        self::assertNotEmpty($result->items, 'hpbrain_knowledge_assets has no configured floor, so viewer must still see it');
+    }
+
+    // --- Gap C: graphPath ---
+
+    public function test_a_graph_fact_carries_a_populated_graph_path(): void
+    {
+        $marker = 'graphpath-signal-evidence-marker';
+        $signalId = Uuid::uuid4()->toString();
+        $evidenceId = Uuid::uuid4()->toString();
+
+        DB::table('hpbrain_signals')->insert([
+            'id' => $signalId, 'tenant_id' => self::TENANT_A, 'source' => 'test',
+            'classification' => $marker, 'created_by' => 'system',
+            'created_date' => '2026-08-01 00:00:00',
+        ]);
+
+        DB::table('hpbrain_evidence')->insert([
+            'id' => $evidenceId, 'tenant_id' => self::TENANT_A, 'signal_id' => $signalId,
+            'source' => 'erp.test', 'evidence_type' => 'observation',
+            'content' => json_encode(['issue' => 'graphpath test']),
+            'provenance' => json_encode(['source' => 'erp']),
+            'confidence' => 1.0, 'hash' => hash('sha256', $evidenceId), 'status' => 'active',
+            'created_by' => 'system', 'created_date' => '2026-08-01 00:00:00',
+        ]);
+
+        $result = $this->orchestrator()->build(self::TENANT_A, $marker, ['roleCategory' => 'admin']);
+
+        $signalItem = null;
+
+        foreach ($result->items as $item) {
+            if ($item->sourceId === $signalId) {
+                $signalItem = $item;
+            }
+        }
+
+        self::assertNotNull($signalItem, 'the signal itself must be found as a graph_fact');
+        self::assertNotNull($signalItem->graphPath, 'graphPath must be populated for a graph_fact item');
+        self::assertSame('Signal', $signalItem->graphPath['origin']['label']);
+        self::assertSame($signalId, $signalItem->graphPath['origin']['id']);
+        self::assertNotEmpty($signalItem->graphPath['steps']);
+        self::assertSame($signalId, $signalItem->graphPath['steps'][0]['id'], 'the origin node itself is the first step');
+    }
+
+    public function test_non_graph_fact_evidence_types_never_carry_a_graph_path(): void
+    {
+        $marker = 'graphpath-document-only-marker';
+
+        DB::table('hpbrain_knowledge_assets')->insert([
+            'id' => Uuid::uuid4()->toString(), 'tenant_id' => self::TENANT_A,
+            'title' => $marker, 'category' => 'policy',
+            'content' => 'Document body mentioning '.$marker.' only, no graph node.',
+            'created_by' => 'system', 'created_date' => '2026-08-01 00:00:00',
+        ]);
+
+        $result = $this->orchestrator()->build(self::TENANT_A, $marker, ['roleCategory' => 'admin']);
+
+        $byType = $this->groupByType($result->items);
+
+        self::assertNotEmpty($byType['document_chunk'] ?? []);
+        self::assertNull($byType['document_chunk'][0]->graphPath);
+    }
+
+    // --- Gap B: retrieval/token/time budgets (trim and still answer) ---
+
+    public function test_a_tiny_item_budget_trims_the_result_and_flags_truncation(): void
+    {
+        $marker = 'budget-trim-marker';
+
+        DB::table('hpbrain_signals')->insert([
+            'id' => Uuid::uuid4()->toString(), 'tenant_id' => self::TENANT_A, 'source' => 'test',
+            'classification' => $marker, 'created_by' => 'system',
+            'created_date' => '2026-08-01 00:00:00',
+        ]);
+        DB::table('hpbrain_knowledge_assets')->insert([
+            'id' => Uuid::uuid4()->toString(), 'tenant_id' => self::TENANT_A,
+            'title' => $marker, 'category' => 'policy',
+            'content' => 'Document body mentioning '.$marker.'.',
+            'created_by' => 'system', 'created_date' => '2026-08-01 00:00:00',
+        ]);
+
+        config(['graph_rag.budgets.max_evidence_items' => 1]);
+
+        $result = $this->orchestrator()->build(self::TENANT_A, $marker, ['roleCategory' => 'admin']);
+
+        self::assertTrue($result->truncated);
+        self::assertContains('max_items_exceeded', $result->truncationReasons);
+        self::assertCount(1, $result->items);
+
+        $row = DB::table('hpbrain_ai_audit_logs')
+            ->where('tenant_id', self::TENANT_A)
+            ->where('event_type', 'evidence.truncated')
+            ->where('related_id', $result->retrievalTraceId)
+            ->first();
+
+        self::assertNotNull($row, 'a truncation must write its own evidence.truncated audit row');
+    }
+
+    public function test_under_the_default_budget_nothing_is_truncated(): void
+    {
+        $result = $this->orchestrator()->build(self::TENANT_A, 'orchestrator-unique-marker');
+
+        self::assertFalse($result->truncated);
+        self::assertSame([], $result->truncationReasons);
+    }
 }
