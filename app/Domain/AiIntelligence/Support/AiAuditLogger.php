@@ -25,6 +25,9 @@ class AiAuditLogger
     /** Shared Context Graph: one Context Object was successfully assembled. */
     public const CONTEXT_ASSEMBLED = 'context.assembled';
 
+    /** Shared Evidence Contract: a retrieval/token/wall-clock budget trimmed the evidence set. */
+    public const EVIDENCE_TRUNCATED = 'evidence.truncated';
+
     private const SENSITIVE = [
         'password', 'user_password', 'plain_password', 'token', 'api_key',
         'authorization', 'remember_token', 'otp', 'aadhar_no', 'pan_no',

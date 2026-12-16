@@ -52,6 +52,24 @@ Response, no AI provider configured (unchanged — no `sources` key at all, same
 { "query": "sources-unique-marker", "documentsFound": 1, "answer": null, "answerStatus": "ai_not_configured" }
 ```
 
+Response, a configured evidence budget trimmed the result (new fields `truncated`/`truncationReasons`, present — `false`/`[]` — on every branch above too; real capture, `GRAPH_RAG_MAX_EVIDENCE_ITEMS=1` against a fixture with 3 genuinely retrievable items — trim and still answer, never a rejection):
+
+```json
+{
+  "query": "eb-org-query-marker",
+  "documentsFound": 1,
+  "answer": "grounded organizational answer",
+  "answerStatus": "ok",
+  "sources": [
+    { "id": "doc:2b508205-68dc-4c8e-9e6b-7ef95e048d1c", "type": "document", "score": 0.5, "excerpt": "eb-org-query-marker" }
+  ],
+  "truncated": true,
+  "truncationReasons": ["max_items_exceeded"],
+  "conflicts": [],
+  "retrievalTraceId": "70a42171-73bf-4f0e-acd4-8237a476089f"
+}
+```
+
 ## Enterprise Brain — `POST /api/v1/ai/evidence/summarize`
 
 Request:

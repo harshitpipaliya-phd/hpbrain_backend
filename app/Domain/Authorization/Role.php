@@ -65,4 +65,19 @@ enum Role: string
     {
         return $name === null ? null : self::tryFrom(strtolower($name));
     }
+
+    /**
+     * Normalized cross-product category — the same bucketing
+     * `App\Domain\SharedContext\ContextAssembler::ROLE_CATEGORIES` already
+     * encodes independently (hand-duplicated by this codebase's own
+     * cross-product contract precedent, not a refactor target).
+     */
+    public function category(): string
+    {
+        return match ($this) {
+            self::ADMIN, self::TENANT_ADMIN => 'admin',
+            self::MANAGER, self::ANALYST => 'staff',
+            self::VIEWER => 'viewer',
+        };
+    }
 }
