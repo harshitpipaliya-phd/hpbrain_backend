@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 
 /**
- * Microsoft 365 connectors API (SharePoint, Outlook).
+ * Microsoft 365 connectors API (SharePoint, Outlook, OneDrive, Teams).
  *
  * Every authenticated route takes the tenant from the VERIFIED token. The one
  * public route is the OAuth callback, which Microsoft's redirect reaches without
@@ -28,6 +28,9 @@ final class MicrosoftController extends Controller
 {
     /** Graph ids: site (host,guid,guid), drive (b!...), item and mail-folder ids. Mirrors MicrosoftGraphClient::safeId. */
     private const ID_RULE = ['string', 'max:256', 'regex:/^[A-Za-z0-9,._!$=-]+$/'];
+
+    /** Teams ids additionally contain ':' and '@' (channel ids look like 19:...@thread.tacv2). Mirrors MicrosoftGraphClient::teamsId. */
+    private const TEAMS_ID_RULE = ['string', 'max:256', 'regex:/^[A-Za-z0-9,._!$=:@-]+$/'];
 
     public function __construct(private readonly MicrosoftService $microsoft)
     {
@@ -177,6 +180,59 @@ final class MicrosoftController extends Controller
 
         return $this->guard(function () use ($request, $data) {
             $conn = $this->microsoft->chooseOutlookScope($this->tenantId($request), $data);
+            $this->audit($this->tenantId($request), 'scope_chosen', (string) $conn['id'], $this->actorId($request));
+
+            return response()->json(['connection' => $conn]);
+        });
+    }
+
+    /** GET microsoft/onedrive/folders?parent= — folders of the signed-in user's own drive. */
+    public function oneDriveFolders(Request $request): JsonResponse
+    {
+        $data = $request->validate(['parent' => ['nullable', ...self::ID_RULE]]);
+
+        return $this->guard(function () use ($request, $data) {
+            $parent = (string) ($data['parent'] ?? 'root');
+
+            return response()->json(['parent' => $parent] + $this->microsoft->oneDriveFolders($this->tenantId($request), $parent));
+        });
+    }
+
+    /** PUT microsoft/onedrive/scope — whole drive (no folder) or one folder; the drive is always the user's own. */
+    public function chooseOneDriveScope(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'folder_id' => ['nullable', ...self::ID_RULE],
+            'folder_name' => ['nullable', 'string', 'max:255'],
+            'folder_path' => ['nullable', 'string', 'max:1024'],   // accepted for the UI's convenience; the saved name and path come from Graph
+        ]);
+
+        return $this->guard(function () use ($request, $data) {
+            $conn = $this->microsoft->chooseOneDriveScope($this->tenantId($request), $data);
+            $this->audit($this->tenantId($request), 'scope_chosen', (string) $conn['id'], $this->actorId($request));
+
+            return response()->json(['connection' => $conn]);
+        });
+    }
+
+    /** GET microsoft/teams/channels — channels of the teams the signed-in user belongs to. */
+    public function teamsChannels(Request $request): JsonResponse
+    {
+        return $this->guard(fn () => response()->json(['channels' => $this->microsoft->teamsChannels($this->tenantId($request))]));
+    }
+
+    /** PUT microsoft/teams/scope */
+    public function chooseTeamsScope(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'channels' => ['required', 'array', 'min:1', 'max:10'],
+            'channels.*.team_id' => ['required', ...self::TEAMS_ID_RULE],
+            'channels.*.channel_id' => ['required', ...self::TEAMS_ID_RULE],
+            'days_back' => ['required', 'integer', Rule::in([30, 90, 180, 365])],
+        ]);
+
+        return $this->guard(function () use ($request, $data) {
+            $conn = $this->microsoft->chooseTeamsScope($this->tenantId($request), $data);
             $this->audit($this->tenantId($request), 'scope_chosen', (string) $conn['id'], $this->actorId($request));
 
             return response()->json(['connection' => $conn]);
