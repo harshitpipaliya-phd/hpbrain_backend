@@ -1,6 +1,6 @@
-# Microsoft 365 connectors (SharePoint, Outlook)
+# Microsoft 365 connectors (SharePoint, Outlook, OneDrive, Teams)
 
-Two connectors on Microsoft Graph, both **read-only** and delegated (the signed-in admin's own access):
+Four connectors (the OneDrive and Teams sections are at the end) on Microsoft Graph, both **read-only** and delegated (the signed-in admin's own access):
 
 - **SharePoint** reads ONE document library (optionally one folder in it) and imports one row per file into `hpbrain_operational_records`, dataset `sharepoint_<8hex>_files`.
 - **Outlook** reads up to 10 chosen mail folders and, optionally, the calendar, one row per message/event, dataset `outlook_<8hex>_items`.
@@ -55,3 +55,25 @@ Each source stores Graph **delta links** (sealed, in `hpbrain_ms_connections.del
 - Application (app-only) permissions and per-item permission checks: everything the signing-in account can read in the chosen scope is imported.
 - Scheduled syncs, and more than one account per service per organization.
 - Only verified against mocked Graph responses; a real sign-in needs your Entra app.
+
+---
+
+## OneDrive and Teams (added later; same app, same tables)
+
+Both reuse the organization's Entra app, the `hpbrain_ms_connections` table (its `service` column is a plain string, so no schema change and no new migration is needed) and every rule above (sealed tokens and cursors, 429/401/410/invalid_grant handling, removals counted not propagated, tenant isolation). Add the new delegated permissions to the same app registration.
+
+### OneDrive (`service = onedrive`)
+- Delegated scopes: `offline_access User.Read Files.Read.All`. No `Sites.*`.
+- Root is the signed-in user's own drive (`/me/drive`). The drive id is read from Graph when the scope is saved, never from the request. Scope = whole drive, or one folder (verified with Graph; its name and path come from Graph).
+- Same reader as SharePoint: delta from the drive root, folder filter by folder ids kept in the sealed cursor (plus the path prefix when Graph sends it), text excerpt only for text-like files up to 2 MB, download redirects only to Microsoft file hosts without the token, at most 2,000 files per sync. Dataset `onedrive_<8hex>_files`, keys `item:<id>`.
+- Routes: `GET microsoft/onedrive/folders?parent=` returns `{ parent, drive, folders }`; `PUT microsoft/onedrive/scope { folder_id?, folder_name?, folder_path? }`.
+
+### Microsoft Teams (`service = teams`)
+- Delegated scopes: `offline_access User.Read Team.ReadBasic.All Channel.ReadBasic.All ChannelMessage.Read.All`.
+- **`ChannelMessage.Read.All` needs ADMINISTRATOR consent.** A Microsoft 365 admin must click "Grant admin consent" for the directory; without it sign-in is refused or message reads return 403.
+- **Not included in this version: chats (1:1, group), direct messages, meeting transcripts, files, attachments, reactions.** Channel messages and replies only.
+- Scope: up to 10 channels across the teams the user belongs to (`GET microsoft/teams/channels`), plus `days_back` 30, 90, 180 or 365. `PUT microsoft/teams/scope { channels: [{ team_id, channel_id }], days_back }`; each channel is verified with Graph using the user's token and the saved names come from Graph.
+- Sync: per-channel message delta (`/teams/{id}/channels/{id}/messages/delta`, first read filtered to the window). If Graph offers no delta for a channel, the channel is listed newest-first back to the window and the newest modified time is remembered (`since`) for the next run. Replies are fetched only for threads whose parent was new or changed in that round, for at most `brain.microsoft.max_thread_fetches` (100) threads per sync and 50 replies per thread; the sync message says when that limit cut it short.
+- Skipped and only counted: system event messages and deleted messages. Stored per message: sender display name and user id, created/modified time, team and channel name, web link, excerpt (HTML stripped, at most 4,000 characters). Dataset `teams_<8hex>_messages`, keys `tm:<channel>:<message>`. Up to 2,000 messages per sync.
+- Changing the channels or `days_back` discards the saved cursor (full re-read).
+- Verified only against mocked Graph responses; whether a given tenant exposes message delta for channels is unverified.

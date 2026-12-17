@@ -34,6 +34,7 @@ class MicrosoftGraphClient
     public const LOGIN_HOST = 'login.microsoftonline.com';
     public const GRAPH_HOST = 'graph.microsoft.com';
     private const GRAPH = 'https://graph.microsoft.com/v1.0';
+    public const SERVICES = ['sharepoint', 'outlook', 'onedrive', 'teams'];
     public const MAX_RETRIES = 3;
     public const MAX_WAIT_EACH = 30;
     public const MAX_WAIT_TOTAL = 60;
@@ -100,7 +101,7 @@ class MicrosoftGraphClient
 
     public static function assertService(string $service): void
     {
-        if (! in_array($service, ['sharepoint', 'outlook'], true)) {
+        if (! in_array($service, self::SERVICES, true)) {
             throw new MicrosoftException('bad_service', 'Unknown Microsoft service.', 404);
         }
     }
@@ -135,6 +136,16 @@ class MicrosoftGraphClient
         }
 
         return $id;
+    }
+
+    /** Teams ids (team guid, channel "19:...@thread.tacv2", message ids): safeId plus ':' and '@'. Always rawurlencoded into paths. */
+    public static function teamsId(string $id, string $what = 'id'): string
+    {
+        if (preg_match('/^[A-Za-z0-9,._!$=:@-]{1,256}$/', $id) !== 1) {
+            throw new MicrosoftException('bad_id', 'That '.$what.' is not valid.');
+        }
+
+        return rawurlencode($id);
     }
 
     /** Must be byte-identical when starting sign-in and when exchanging the code. */
@@ -399,6 +410,73 @@ class MicrosoftGraphClient
         $r = $this->getJson('/me/mailFolders/'.self::safeId($folderId, 'folder id'), ['$select' => 'id,displayName']);
 
         return ['id' => (string) ($r['id'] ?? $folderId), 'name' => (string) ($r['displayName'] ?? $folderId)];
+    }
+
+    // ---- Graph: OneDrive ----------------------------------------------------
+
+    /** @return array{id: string, name: string} the signed-in user's own drive */
+    public function myDrive(): array
+    {
+        $r = $this->getJson('/me/drive', ['$select' => 'id,name']);
+
+        if (! is_string($r['id'] ?? null) || $r['id'] === '') {
+            throw new MicrosoftException('not_found', 'That Microsoft item was not found.', 404);
+        }
+
+        return ['id' => $r['id'], 'name' => (string) ($r['name'] ?? 'OneDrive')];
+    }
+
+    // ---- Graph: Teams -------------------------------------------------------
+
+    /** @return array<int, array{id: string, name: string}> */
+    public function joinedTeams(): array
+    {
+        return $this->listAll('/me/joinedTeams', ['$select' => 'id,displayName'], 'displayName', 3);
+    }
+
+    /** @return array<int, array{id: string, name: string}> */
+    public function teamChannels(string $teamId): array
+    {
+        return $this->listAll('/teams/'.self::teamsId($teamId, 'team id').'/channels', ['$select' => 'id,displayName'], 'displayName', 2);
+    }
+
+    /** @return array{id: string, name: string} */
+    public function team(string $teamId): array
+    {
+        $r = $this->getJson('/teams/'.self::teamsId($teamId, 'team id'), ['$select' => 'id,displayName']);
+
+        return ['id' => (string) ($r['id'] ?? $teamId), 'name' => (string) ($r['displayName'] ?? $teamId)];
+    }
+
+    /** @return array{id: string, name: string} */
+    public function channel(string $teamId, string $channelId): array
+    {
+        $r = $this->getJson('/teams/'.self::teamsId($teamId, 'team id').'/channels/'.self::teamsId($channelId, 'channel id'), ['$select' => 'id,displayName']);
+
+        return ['id' => (string) ($r['id'] ?? $channelId), 'name' => (string) ($r['displayName'] ?? $channelId)];
+    }
+
+    /** @return array<int, array{id: string, name: string}> */
+    private function listAll(string $path, array $query, string $nameField, int $maxPages): array
+    {
+        $out = [];
+        $url = $path;
+        $pages = 0;
+
+        do {
+            $r = $this->getJson($url, $query);
+            $query = [];
+
+            foreach ((array) ($r['value'] ?? []) as $i) {
+                if (is_array($i) && isset($i['id'])) {
+                    $out[] = ['id' => (string) $i['id'], 'name' => (string) ($i[$nameField] ?? $i['id'])];
+                }
+            }
+
+            $url = isset($r['@odata.nextLink']) ? (string) $r['@odata.nextLink'] : null;
+        } while ($url !== null && ++$pages < $maxPages);
+
+        return $out;
     }
 
     // ---- Graph: delta paging (shared by both sources) -----------------------

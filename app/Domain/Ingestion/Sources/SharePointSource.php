@@ -33,8 +33,10 @@ use App\Domain\Microsoft\TextExcerpt;
  * CHECKPOINT = JSON {v, drive_id, folder_id, delta_link, folders}, exposed by
  * resultCheckpoint() only when the whole delta was read (not truncated).
  */
-final class SharePointSource implements DataSource
+class SharePointSource implements DataSource
 {
+    /** The ingestion source type; OneDriveSource reuses this reader on the user's own drive. */
+    public const TYPE = 'sharepoint';
     public const HEADERS = ['item_id', 'name', 'mime_type', 'modified_time', 'folder_path', 'web_link', 'text', 'size', '_src_connection', '_src_key', '_src_account'];
     private const TEXT_EXT = ['txt', 'md', 'csv', 'json', 'html', 'htm', 'xml', 'log'];
     /** Folder ids kept in the checkpoint; beyond this the checkpoint is dropped (full read next time) rather than made wrong. */
@@ -75,13 +77,13 @@ final class SharePointSource implements DataSource
 
         return new IngestionBatch(
             tenantId: $this->tenantId,
-            sourceKey: self::sourceKey($this->connectionId),
-            sourceType: 'sharepoint',
+            sourceKey: static::sourceKey($this->connectionId),
+            sourceType: static::TYPE,
             syncType: $sinceCheckpoint === null ? 'one_time_historical_import' : 'incremental_sync',
             rows: [],
             fetchedAt: new \DateTimeImmutable('now', new \DateTimeZone('UTC')),
             nextCheckpoint: null,
-            sourceRef: 'sharepoint:'.$this->connectionId,
+            sourceRef: static::TYPE.':'.$this->connectionId,
             rowStream: $stream,
             streamCount: count($files),
             streamHeaders: self::HEADERS,

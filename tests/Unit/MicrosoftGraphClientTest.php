@@ -68,7 +68,7 @@ final class MicrosoftGraphClientTest extends TestCase
         $this->assertSame('offline_access User.Read Sites.Read.All Files.Read.All', MicrosoftGraphClient::scopeFor('sharepoint'));
         $this->assertSame('offline_access User.Read Mail.Read Calendars.Read', MicrosoftGraphClient::scopeFor('outlook'));
         $this->expectException(MicrosoftException::class);
-        MicrosoftGraphClient::scopeFor('teams');
+        MicrosoftGraphClient::scopeFor('bogus');
     }
 
     public function test_parent_paths_are_decoded_and_the_root_is_empty(): void

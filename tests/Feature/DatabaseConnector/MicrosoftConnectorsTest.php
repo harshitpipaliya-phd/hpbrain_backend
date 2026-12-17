@@ -367,9 +367,9 @@ final class MicrosoftConnectorsTest extends ConnectorTestCase
 
     public function test_unknown_service_is_a_404_and_everything_needs_the_settings_permission(): void
     {
-        $this->api('POST', 'microsoft/teams/connect')->assertStatus(404);
-        $this->api('POST', 'microsoft/teams/sync')->assertStatus(404);
-        $this->api('DELETE', 'microsoft/teams')->assertStatus(404);
+        $this->api('POST', 'microsoft/bogus/connect')->assertStatus(404);
+        $this->api('POST', 'microsoft/bogus/sync')->assertStatus(404);
+        $this->api('DELETE', 'microsoft/bogus')->assertStatus(404);
 
         foreach ([['GET', 'microsoft'], ['PUT', 'microsoft/credentials'], ['DELETE', 'microsoft/credentials'], ['POST', 'microsoft/sharepoint/connect'], ['POST', 'microsoft/outlook/sync'],
             ['GET', 'microsoft/sharepoint/sites?search=ab'], ['GET', 'microsoft/sharepoint/sites/x/drives'], ['GET', 'microsoft/sharepoint/drives/x/folders'],
@@ -512,7 +512,7 @@ final class MicrosoftConnectorsTest extends ConnectorTestCase
     {
         $expired = app('encrypter')->encryptString(json_encode(['t' => '4', 'u' => 'u', 's' => 'outlook', 'n' => 'x', 'exp' => time() - 5]));
         $noService = app('encrypter')->encryptString(json_encode(['t' => '4', 'u' => 'u', 'n' => 'x', 'exp' => time() + 50]));
-        $badService = app('encrypter')->encryptString(json_encode(['t' => '4', 'u' => 'u', 's' => 'teams', 'n' => 'x', 'exp' => time() + 50]));
+        $badService = app('encrypter')->encryptString(json_encode(['t' => '4', 'u' => 'u', 's' => 'bogus', 'n' => 'x', 'exp' => time() + 50]));
         $valid = app('encrypter')->encryptString(json_encode(['t' => '4', 'u' => 'u', 's' => 'outlook', 'n' => 'x', 'exp' => time() + 50]));
 
         $this->get('/api/v1/microsoft/callback?code=abc&state=forged')->assertRedirect('http://app.test/?microsoft=error&reason=bad_state');

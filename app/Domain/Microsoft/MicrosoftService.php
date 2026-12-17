@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace App\Domain\Microsoft;
 
 use App\Domain\Ingestion\IngestionService;
+use App\Domain\Ingestion\Sources\OneDriveSource;
 use App\Domain\Ingestion\Sources\OutlookSource;
 use App\Domain\Ingestion\Sources\SharePointSource;
+use App\Domain\Ingestion\Sources\TeamsSource;
 use App\Repositories\MicrosoftConnectionRepository;
 use App\Repositories\MicrosoftSettingsRepository;
 use Illuminate\Contracts\Encryption\DecryptException;
@@ -15,7 +17,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Microsoft 365 connector orchestration (SharePoint + Outlook). Tenant ids always
+ * Microsoft 365 connector orchestration (SharePoint, Outlook, OneDrive, Teams). Tenant ids always
  * come from the verified token (controller) or from the encrypted OAuth state
  * (callback) — never from a request parameter. One connection per (tenant, service).
  *
@@ -127,7 +129,10 @@ final class MicrosoftService
                 'can_save' => $this->settings->available(),
             ],
             'redirect_uri' => MicrosoftGraphClient::redirectUri(),
-            'services' => ['sharepoint' => $rows['sharepoint'] ?? null, 'outlook' => $rows['outlook'] ?? null],
+            'services' => [
+                'sharepoint' => $rows['sharepoint'] ?? null, 'outlook' => $rows['outlook'] ?? null,
+                'onedrive' => $rows['onedrive'] ?? null, 'teams' => $rows['teams'] ?? null,
+            ],
         ];
     }
 
@@ -154,7 +159,7 @@ final class MicrosoftService
         }
 
         if (! is_array($d) || ! isset($d['t'], $d['u'], $d['s'], $d['exp']) || (int) $d['exp'] < time()
-            || ! in_array($d['s'], ['sharepoint', 'outlook'], true)) {
+            || ! in_array($d['s'], MicrosoftGraphClient::SERVICES, true)) {
             throw new MicrosoftException('bad_state', 'The sign-in link expired. Start again from Enterprise Connect.', 400);
         }
 
@@ -173,7 +178,7 @@ final class MicrosoftService
             return null;
         }
 
-        return is_array($d) && in_array($d['s'] ?? null, ['sharepoint', 'outlook'], true) ? (string) $d['s'] : null;
+        return is_array($d) && in_array($d['s'] ?? null, MicrosoftGraphClient::SERVICES, true) ? (string) $d['s'] : null;
     }
 
     /** @return array<string, mixed> the connection view */
@@ -294,6 +299,113 @@ final class MicrosoftService
         ]);
     }
 
+    // ---- OneDrive browsing and scope ----------------------------------------
+
+    /** @return array{drive: array{id: string, name: string}, folders: array<int, array<string, string>>} folders of the signed-in user's own drive */
+    public function oneDriveFolders(string $tenantId, string $parent): array
+    {
+        $row = $this->requireConnection($tenantId, 'onedrive');
+
+        return $this->guarded($tenantId, $row, function (MicrosoftGraphClient $g) use ($parent): array {
+            $drive = $g->myDrive();
+
+            return ['drive' => $drive, 'folders' => $g->driveFolders($drive['id'], $parent)];
+        });
+    }
+
+    /**
+     * Whole drive, or one folder of it. The drive is the signed-in user's own (read from Graph, never
+     * from the request); the folder is verified with this connection's token and its path comes from Graph.
+     *
+     * @param  array<string, mixed>  $d {folder_id?}
+     * @return array<string, mixed>
+     */
+    public function chooseOneDriveScope(string $tenantId, array $d): array
+    {
+        $row = $this->requireConnection($tenantId, 'onedrive');
+        $folderId = isset($d['folder_id']) && $d['folder_id'] !== '' ? MicrosoftGraphClient::safeId((string) $d['folder_id'], 'folder id') : null;
+
+        [$drive, $folder] = $this->guarded($tenantId, $row, function (MicrosoftGraphClient $g) use ($folderId): array {
+            $drive = $g->myDrive();
+
+            return [$drive, $folderId !== null ? $g->folder($drive['id'], $folderId) : null];
+        });
+
+        return $this->saveScope($tenantId, $row, [
+            'drive_id' => $drive['id'], 'drive_name' => self::label($drive['name']),
+            'folder_id' => $folder['id'] ?? null, 'folder_name' => isset($folder) ? self::label($folder['name']) : null,
+            'folder_path' => $folder['path'] ?? null,
+        ]);
+    }
+
+    // ---- Teams browsing and scope -------------------------------------------
+
+    /** @return array<int, array{team_id: string, team_name: string, channel_id: string, channel_name: string}> */
+    public function teamsChannels(string $tenantId): array
+    {
+        $row = $this->requireConnection($tenantId, 'teams');
+
+        return $this->guarded($tenantId, $row, function (MicrosoftGraphClient $g): array {
+            $out = [];
+
+            foreach (array_slice($g->joinedTeams(), 0, 50) as $team) {
+                try {
+                    $channels = $g->teamChannels($team['id']);
+                } catch (MicrosoftException $e) {
+                    if (in_array($e->errorCode, ['forbidden', 'not_found', 'bad_id'], true)) {
+                        continue;   // a team whose channels this account cannot list is simply not offered
+                    }
+
+                    throw $e;
+                }
+
+                foreach (array_slice($channels, 0, 100) as $c) {
+                    $out[] = ['team_id' => $team['id'], 'team_name' => self::label($team['name']), 'channel_id' => $c['id'], 'channel_name' => self::label($c['name'])];
+                }
+            }
+
+            return $out;
+        });
+    }
+
+    /**
+     * Every channel is verified with Graph using THIS connection's token (so only channels the
+     * signed-in account can read are accepted) and the saved names come from Graph, not the request.
+     *
+     * @param  array<string, mixed>  $d {channels: [{team_id, channel_id}], days_back}
+     * @return array<string, mixed>
+     */
+    public function chooseTeamsScope(string $tenantId, array $d): array
+    {
+        $row = $this->requireConnection($tenantId, 'teams');
+        $pairs = [];
+
+        foreach ((array) $d['channels'] as $c) {
+            $team = (string) $c['team_id'];
+            $channel = (string) $c['channel_id'];
+            MicrosoftGraphClient::teamsId($team, 'team id');
+            MicrosoftGraphClient::teamsId($channel, 'channel id');
+            $pairs[$team.'|'.$channel] = [$team, $channel];
+        }
+
+        $channels = $this->guarded($tenantId, $row, function (MicrosoftGraphClient $g) use ($pairs): array {
+            $out = [];
+            $teamNames = [];
+
+            foreach ($pairs as [$team, $channel]) {
+                $teamNames[$team] ??= self::label($g->team($team)['name']);
+                $out[] = [
+                    'team_id' => $team, 'team_name' => $teamNames[$team],
+                    'channel_id' => $channel, 'channel_name' => self::label($g->channel($team, $channel)['name']),
+                ];
+            }
+
+            return $out;
+        });
+
+        return $this->saveScope($tenantId, $row, ['channels' => $channels, 'days_back' => (int) $d['days_back']]);
+    }
+
     /** @param array<string, mixed> $row @param array<string, mixed> $scope @return array<string, mixed> */
     private function saveScope(string $tenantId, array $row, array $scope): array
     {
@@ -304,6 +416,15 @@ final class MicrosoftService
         ]);
 
         return $this->view((array) $updated);
+    }
+
+    /** @return class-string<SharePointSource|OutlookSource|TeamsSource> */
+    private static function sourceClass(string $service): string
+    {
+        return match ($service) {
+            'sharepoint' => SharePointSource::class, 'onedrive' => OneDriveSource::class,
+            'teams' => TeamsSource::class, default => OutlookSource::class,
+        };
     }
 
     private static function label(string $s): string
@@ -349,7 +470,12 @@ final class MicrosoftService
         $row = $this->requireConnection($tenantId, $service);
 
         if (! is_array($row['scope_json'] ?? null) || $row['scope_json'] === []) {
-            throw new MicrosoftException('no_scope', $service === 'sharepoint' ? 'Choose a site and document library first.' : 'Choose the mail folders first.');
+            throw new MicrosoftException('no_scope', match ($service) {
+                'sharepoint' => 'Choose a site and document library first.',
+                'onedrive' => 'Choose what to import from OneDrive first.',
+                'teams' => 'Choose the Teams channels first.',
+                default => 'Choose the mail folders first.',
+            });
         }
 
         if (! $this->connections->claimSync($tenantId, (string) $row['id'])) {
@@ -364,19 +490,20 @@ final class MicrosoftService
     {
         $row = $this->requireConnection($tenantId, $service);
         $out = ['read' => 0, 'imported' => 0, 'updated' => 0, 'skipped' => 0, 'errors' => 0, 'retryable' => false];
-        $dataset = $service === 'sharepoint' ? SharePointSource::datasetName((string) $row['id']) : OutlookSource::datasetName((string) $row['id']);
+        $dataset = self::sourceClass($service)::datasetName((string) $row['id']);
 
         try {
             $result = $this->guarded($tenantId, $row, function (MicrosoftGraphClient $g) use ($tenantId, $row, $actor, $service): array {
                 $id = (string) $row['id'];
                 $scope = is_array($row['scope_json'] ?? null) ? $row['scope_json'] : [];
                 $account = (string) ($row['account_email'] ?? '');
-                $source = $service === 'sharepoint'
-                    ? new SharePointSource($tenantId, $id, $g, $scope, $account)
-                    : new OutlookSource($tenantId, $id, $g, $scope, $account);
-                $fieldMap = $service === 'sharepoint'
-                    ? ['external_ref' => '_src_key', 'subject_ref' => 'name', 'evidence_timestamp' => 'modified_time', 'category' => 'mime_type']
-                    : ['external_ref' => '_src_key', 'subject_ref' => 'subject', 'evidence_timestamp' => 'occurred_at', 'category' => 'kind'];
+                $class = self::sourceClass($service);
+                $source = new $class($tenantId, $id, $g, $scope, $account);
+                $fieldMap = match ($service) {
+                    'sharepoint', 'onedrive' => ['external_ref' => '_src_key', 'subject_ref' => 'name', 'evidence_timestamp' => 'modified_time', 'category' => 'mime_type'],
+                    'teams' => ['external_ref' => '_src_key', 'subject_ref' => 'channel', 'evidence_timestamp' => 'created_at', 'category' => 'kind'],
+                    default => ['external_ref' => '_src_key', 'subject_ref' => 'subject', 'evidence_timestamp' => 'occurred_at', 'category' => 'kind'],
+                };
                 $this->registerSource($tenantId, $row, $service, $fieldMap, $actor);
 
                 $batch = $source->fetch($this->openState($row));
@@ -386,7 +513,7 @@ final class MicrosoftService
                 return ['read' => $batch->count(), 'res' => $res, 'source' => $source];
             });
 
-            /** @var SharePointSource|OutlookSource $source */
+            /** @var SharePointSource|OutlookSource|TeamsSource $source */
             $source = $result['source'];
             $res = $result['res'];
             $out = ['read' => $result['read'], 'imported' => (int) $res['success'], 'updated' => (int) ($res['updated'] ?? 0), 'skipped' => (int) $res['skipped'], 'errors' => (int) $res['errors'], 'retryable' => false];
@@ -513,7 +640,7 @@ final class MicrosoftService
         $this->requireReady();
 
         return $this->connections->forService($tenantId, $service)
-            ?? throw new MicrosoftException('not_connected', ($service === 'sharepoint' ? 'SharePoint' : 'Outlook').' is not connected.', 404);
+            ?? throw new MicrosoftException('not_connected', (['sharepoint' => 'SharePoint', 'onedrive' => 'OneDrive', 'teams' => 'Teams'][$service] ?? 'Outlook').' is not connected.', 404);
     }
 
     /**
@@ -555,9 +682,15 @@ final class MicrosoftService
     private function registerSource(string $tenantId, array $row, string $service, array $fieldMap, string $actor): void
     {
         $id = (string) $row['id'];
-        $sourceKey = $service === 'sharepoint' ? SharePointSource::sourceKey($id) : OutlookSource::sourceKey($id);
-        $dataset = $service === 'sharepoint' ? SharePointSource::datasetName($id) : OutlookSource::datasetName($id);
-        $label = $service === 'sharepoint' ? 'SharePoint · '.($row['scope_json']['drive_name'] ?? 'library') : 'Outlook · '.($row['account_email'] ?? 'mailbox');
+        $class = self::sourceClass($service);
+        $sourceKey = $class::sourceKey($id);
+        $dataset = $class::datasetName($id);
+        $label = match ($service) {
+            'sharepoint' => 'SharePoint · '.($row['scope_json']['drive_name'] ?? 'library'),
+            'onedrive' => 'OneDrive · '.($row['account_email'] ?? 'drive'),
+            'teams' => 'Teams · '.($row['account_email'] ?? 'channels'),
+            default => 'Outlook · '.($row['account_email'] ?? 'mailbox'),
+        };
         $now = gmdate('Y-m-d H:i:s');
         $payload = [
             'display_name' => mb_substr($label, 0, 255),
