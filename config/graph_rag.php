@@ -55,4 +55,17 @@ return [
         ],
     ],
 
+    'cache' => [
+        // Scope-aware evidence retrieval cache. Authorization (roleCategory /
+        // EvidenceAccessGate) is ALWAYS evaluated fresh after cache lookup.
+        'enabled' => env('GRAPH_RAG_CACHE_ENABLED', false),
+        'store' => env('GRAPH_RAG_CACHE_STORE', 'file'),
+        'ttl_seconds' => env('GRAPH_RAG_CACHE_TTL_SECONDS', 300),
+    ],
+
+    'retries' => [
+        'max_attempts' => env('GRAPH_RAG_RETRY_MAX_ATTEMPTS', 2),
+        'backoff_ms' => env('GRAPH_RAG_RETRY_BACKOFF_MS', 150),
+    ],
+
 ];

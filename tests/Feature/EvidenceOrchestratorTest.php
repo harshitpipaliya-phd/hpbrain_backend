@@ -7,6 +7,7 @@ namespace Tests\Feature;
 use App\Domain\GraphRag\EvidenceOrchestrator;
 use App\Domain\GraphRag\RagEvidenceItem;
 use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\Group;
 use Ramsey\Uuid\Uuid;
 use Tests\Support\BuildsAiIntelligenceSchema;
 use Tests\Support\BuildsBrainSchema;
@@ -65,6 +66,7 @@ final class EvidenceOrchestratorTest extends TestCase
         return $this->app->make(EvidenceOrchestrator::class);
     }
 
+    #[Group('critical-security')]
     public function test_tenant_b_evidence_never_appears_in_tenant_a_result(): void
     {
         $result = $this->orchestrator()->build(self::TENANT_A, 'orchestrator-unique-marker');

@@ -58,3 +58,14 @@ jobs:
 
       - name: PHPUnit
         run: vendor/bin/phpunit --colors=never
+
+      # Named, visible gate for the Shared Evidence Contract's
+      # security-critical tests (tenant isolation, injection resistance,
+      # stale-context/authorization freshness, read-only behavior — see
+      # tests/Feature/GraphRag/EvidenceSecurityTest.php and the
+      # #[Group('critical-security')] tests in EvidenceOrchestratorTest).
+      # Deliberately redundant with the full run above (same tests, same
+      # process) — the point is a separately-named, separately-visible
+      # failure signal for this one category, not new coverage.
+      - name: PHPUnit (critical security gate)
+        run: vendor/bin/phpunit --colors=never --group critical-security

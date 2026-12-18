@@ -76,7 +76,22 @@ final class ContextObject
         public readonly string $assemblyTimestamp,
         public readonly string $accessControlResult,
         public readonly string $traceId,
+        public readonly int $ttlSeconds = 300,
+        public readonly bool $isDurable = false,
+        public readonly ?string $expiresAt = null,
     ) {
+    }
+
+    public function isExpired(?\DateTimeImmutable $now = null): bool
+    {
+        if ($this->isDurable || $this->expiresAt === null) {
+            return false;
+        }
+
+        $current = $now ?? new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        $expiry = new \DateTimeImmutable($this->expiresAt);
+
+        return $current >= $expiry;
     }
 
     /** @return array<string, mixed> */
@@ -107,6 +122,9 @@ final class ContextObject
             'assemblyTimestamp' => $this->assemblyTimestamp,
             'accessControlResult' => $this->accessControlResult,
             'traceId' => $this->traceId,
+            'ttlSeconds' => $this->ttlSeconds,
+            'isDurable' => $this->isDurable,
+            'expiresAt' => $this->expiresAt,
         ];
     }
 }
