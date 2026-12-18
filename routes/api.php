@@ -51,8 +51,20 @@ use App\Http\Controllers\Api\HypothesisController;
 use App\Http\Controllers\Api\ImportController;
 use App\Http\Controllers\Api\IndustryController;
 use App\Http\Controllers\Api\IndustryTemplateController;
+use App\Http\Controllers\Api\AnalyticsConnectorController;
+use App\Http\Controllers\Api\AtlassianController;
+use App\Http\Controllers\Api\CatalogLineageGithubController;
+use App\Http\Controllers\Api\CrmController;
 use App\Http\Controllers\Api\DatabaseConnectorController;
+use App\Http\Controllers\Api\EnterpriseSystemController;
+use App\Http\Controllers\Api\ExternalIntelligenceController;
 use App\Http\Controllers\Api\GoogleDriveController;
+use App\Http\Controllers\Api\GoogleWorkspaceController;
+use App\Http\Controllers\Api\HrIdentityController;
+use App\Http\Controllers\Api\MicrosoftController;
+use App\Http\Controllers\Api\NotionController;
+use App\Http\Controllers\Api\SlackController;
+use App\Http\Controllers\Api\StorageConnectorController;
 use App\Http\Controllers\Api\IngestionController;
 use App\Http\Controllers\Api\IntelligenceOverviewController;
 use App\Http\Controllers\Api\KasbaController;
@@ -84,6 +96,7 @@ use App\Http\Controllers\Api\PersonSkillController;
 use App\Http\Controllers\Api\PolicyController;
 use App\Http\Controllers\Api\PositionController;
 use App\Http\Controllers\Api\ReadinessCheckController;
+use App\Http\Controllers\Api\RestConnectorController;
 use App\Http\Controllers\Api\ReasoningController;
 use App\Http\Controllers\Api\ReasoningEngineController;
 use App\Http\Controllers\Api\RecommendationCaseContextController;
@@ -151,6 +164,34 @@ Route::prefix('v1')->group(function () {
     // Google Drive OAuth callback: reached by Google's browser redirect, so it
     // carries no Authorization header. It trusts only the signed, expiring state.
     Route::get('google-drive/callback', [GoogleDriveController::class, 'callback'])->middleware('throttle:30,1');
+
+    // Microsoft 365 OAuth callback: same reasoning — only the encrypted, expiring state is trusted.
+    Route::get('microsoft/callback', [MicrosoftController::class, 'callback'])->middleware('throttle:30,1');
+
+    // REST connector inbound webhook (no token): authenticated ONLY by the HMAC signature in X-EB-Signature
+    // (see WebhookReceiver). Unknown / disabled / badly signed deliveries all get the same 401.
+    Route::post('webhooks/rest/{connectionId}', [RestConnectorController::class, 'webhook'])->middleware('throttle:120,1');
+
+    // Slack OAuth callback: only the encrypted, expiring state is trusted.
+    Route::get('slack/callback', [SlackController::class, 'callback'])->middleware('throttle:30,1');
+
+    // Gmail / Google Calendar OAuth callback: only the encrypted, expiring state is trusted.
+    Route::get('google-workspace/callback', [GoogleWorkspaceController::class, 'callback'])->middleware('throttle:30,1');
+
+    // Atlassian Cloud (Confluence & Jira) OAuth callback: encrypted expiring state only.
+    Route::get('atlassian/callback', [AtlassianController::class, 'callback'])->middleware('throttle:30,1');
+
+    // CRM (Salesforce, HubSpot, Zoho CRM) OAuth callback: encrypted expiring state only.
+    Route::get('crm/callback', [CrmController::class, 'callback'])->middleware('throttle:30,1');
+
+    // Microsoft Entra ID (HR & Identity) OAuth callback: encrypted expiring state only.
+    Route::get('hr-identity/entra/callback', [HrIdentityController::class, 'entraCallback'])->middleware('throttle:30,1');
+
+    // Power BI (Analytics) OAuth callback: encrypted expiring state only.
+    Route::get('analytics-connectors/powerbi/callback', [AnalyticsConnectorController::class, 'powerbiCallback'])->middleware('throttle:30,1');
+
+    // OpenLineage inbound webhook (no token): authenticated ONLY by HMAC signature in X-EB-Signature.
+    Route::post('webhooks/openlineage/{connectionId}', [CatalogLineageGithubController::class, 'webhook'])->middleware('throttle:120,1');
 
     // Self-service organization signup. Creates a TENANT, so it is throttled
     // harder than login: a login attempt costs one row read, while this one
@@ -983,6 +1024,55 @@ Route::prefix('v1')->group(function () {
         Route::post('google-drive/sync', [GoogleDriveController::class, 'sync'])->middleware('permission:settings.manage'); // overlap refused by DriveService::markQueued
         Route::delete('google-drive', [GoogleDriveController::class, 'destroy'])->middleware('permission:settings.manage');
 
+        // ---- Microsoft 365 connectors (SharePoint, Outlook) -------------------
+        // {service} is checked in MicrosoftService (anything but sharepoint|outlook|onedrive|teams is a 404 after the permission check). No throttle on
+        // connect/sync: unnamed throttles share one counter per user; overlap is refused by
+        // MicrosoftService::markQueued. The read-only browsing routes carry no throttle either: the shared
+        // per-user counter would starve other throttled routes (SecurityMatrixTest sweeps every permissioned route).
+        Route::get('microsoft', [MicrosoftController::class, 'show'])->middleware('permission:settings.manage');
+        Route::put('microsoft/credentials', [MicrosoftController::class, 'saveCredentials'])->middleware('permission:settings.manage');
+        Route::delete('microsoft/credentials', [MicrosoftController::class, 'clearCredentials'])->middleware('permission:settings.manage');
+        Route::get('microsoft/sharepoint/sites', [MicrosoftController::class, 'sites'])->middleware('permission:settings.manage');
+        Route::get('microsoft/sharepoint/sites/{siteId}/drives', [MicrosoftController::class, 'drives'])->middleware('permission:settings.manage');
+        Route::get('microsoft/sharepoint/drives/{driveId}/folders', [MicrosoftController::class, 'folders'])->middleware('permission:settings.manage');
+        Route::put('microsoft/sharepoint/scope', [MicrosoftController::class, 'chooseSharePointScope'])->middleware('permission:settings.manage');
+        Route::get('microsoft/outlook/folders', [MicrosoftController::class, 'mailFolders'])->middleware('permission:settings.manage');
+        Route::put('microsoft/outlook/scope', [MicrosoftController::class, 'chooseOutlookScope'])->middleware('permission:settings.manage');
+        // ---- OneDrive + Teams (same infrastructure; {service} below also accepts onedrive|teams) ----
+        Route::get('microsoft/onedrive/folders', [MicrosoftController::class, 'oneDriveFolders'])->middleware('permission:settings.manage');
+        Route::put('microsoft/onedrive/scope', [MicrosoftController::class, 'chooseOneDriveScope'])->middleware('permission:settings.manage');
+        Route::get('microsoft/teams/channels', [MicrosoftController::class, 'teamsChannels'])->middleware('permission:settings.manage');
+        Route::put('microsoft/teams/scope', [MicrosoftController::class, 'chooseTeamsScope'])->middleware('permission:settings.manage');
+        Route::post('microsoft/{service}/connect', [MicrosoftController::class, 'connect'])->middleware('permission:settings.manage');
+        // ---- BEGIN Gmail + Google Calendar connectors --------------------------
+        // {service} is gmail|calendar (anything else is a 404 in GoogleWorkspaceService after the permission check). No throttle on
+        // connect/sync/browse routes: unnamed throttles share one counter per user; overlap is refused by markQueued. The Google app keys
+        // are the Drive connector's (PUT google-drive/credentials).
+        Route::get('google-workspace', [GoogleWorkspaceController::class, 'show'])->middleware('permission:settings.manage');
+        Route::get('google-workspace/gmail/labels', [GoogleWorkspaceController::class, 'labels'])->middleware('permission:settings.manage');
+        Route::put('google-workspace/gmail/scope', [GoogleWorkspaceController::class, 'chooseGmailScope'])->middleware('permission:settings.manage');
+        Route::get('google-workspace/calendar/calendars', [GoogleWorkspaceController::class, 'calendars'])->middleware('permission:settings.manage');
+        Route::put('google-workspace/calendar/scope', [GoogleWorkspaceController::class, 'chooseCalendarScope'])->middleware('permission:settings.manage');
+        Route::post('google-workspace/{service}/connect', [GoogleWorkspaceController::class, 'connect'])->middleware('permission:settings.manage');
+        Route::post('google-workspace/{service}/sync', [GoogleWorkspaceController::class, 'sync'])->middleware('permission:settings.manage');
+        Route::delete('google-workspace/{service}', [GoogleWorkspaceController::class, 'destroy'])->middleware('permission:settings.manage');
+        // ---- END Gmail + Google Calendar connectors ----------------------------
+        Route::post('microsoft/{service}/sync', [MicrosoftController::class, 'sync'])->middleware('permission:settings.manage');
+        Route::delete('microsoft/{service}', [MicrosoftController::class, 'destroy'])->middleware('permission:settings.manage');
+
+        // ---- Slack connector (public channels -> messages) --------------------
+        // One workspace per tenant. No throttle on connect/sync/browse: unnamed throttles share one counter per user;
+        // overlap is refused by SlackService::markQueued.
+        Route::get('slack', [SlackController::class, 'show'])->middleware('permission:settings.manage');
+        Route::put('slack/credentials', [SlackController::class, 'saveCredentials'])->middleware('permission:settings.manage');
+        Route::delete('slack/credentials', [SlackController::class, 'clearCredentials'])->middleware('permission:settings.manage');
+        Route::post('slack/connect', [SlackController::class, 'connect'])->middleware('permission:settings.manage');
+        Route::get('slack/channels', [SlackController::class, 'channels'])->middleware('permission:settings.manage');
+        Route::put('slack/scope', [SlackController::class, 'chooseScope'])->middleware('permission:settings.manage');
+        Route::post('slack/sync', [SlackController::class, 'sync'])->middleware('permission:settings.manage');
+        Route::delete('slack', [SlackController::class, 'destroy'])->middleware('permission:settings.manage');
+
+
         // ---- Universal SQL Database Connector ---------------------------------
         // No route carries a tenant id: the tenant is the verified token's.
         Route::get('db-connectors/drivers', [DatabaseConnectorController::class, 'drivers'])->middleware('permission:settings.manage');
@@ -1006,6 +1096,106 @@ Route::prefix('v1')->group(function () {
         Route::post('db-connections/{id}/sync', [DatabaseConnectorController::class, 'syncNow'])->middleware('permission:settings.manage'); // overlap is refused by DbSyncRunRepository::hasActive
         Route::patch('db-connections/{id}/schedule', [DatabaseConnectorController::class, 'schedule'])->middleware('permission:settings.manage');
         Route::get('db-connections/{id}/sync-runs', [DatabaseConnectorController::class, 'syncRuns'])->middleware('permission:settings.manage');
+
+        // ---- Generic REST API connector (read-only GET) -----------------------
+        // No throttle: unnamed throttles share one counter per user; overlap is refused by RestConnectionRepository::claimSync.
+        Route::get('rest-connections', [RestConnectorController::class, 'index'])->middleware('permission:settings.manage');
+        Route::post('rest-connections', [RestConnectorController::class, 'store'])->middleware('permission:settings.manage');
+        Route::get('rest-connections/{id}', [RestConnectorController::class, 'show'])->middleware('permission:settings.manage');
+        Route::put('rest-connections/{id}', [RestConnectorController::class, 'update'])->middleware('permission:settings.manage');
+        Route::delete('rest-connections/{id}', [RestConnectorController::class, 'destroy'])->middleware('permission:settings.manage');
+        Route::post('rest-connections/{id}/test', [RestConnectorController::class, 'test'])->middleware('permission:settings.manage');
+        Route::post('rest-connections/{id}/sync', [RestConnectorController::class, 'sync'])->middleware('permission:settings.manage');
+        Route::post('rest-connections/{id}/webhook/rotate', [RestConnectorController::class, 'rotateWebhook'])->middleware('permission:settings.manage');
+
+        // ---- Storage connectors (Amazon S3, Local File System) -----------------
+        Route::get('storage-connections', [StorageConnectorController::class, 'index'])->middleware('permission:settings.manage');
+        Route::get('storage-connections/roots', [StorageConnectorController::class, 'roots'])->middleware('permission:settings.manage');
+        Route::post('storage-connections', [StorageConnectorController::class, 'store'])->middleware('permission:settings.manage');
+        Route::get('storage-connections/{id}', [StorageConnectorController::class, 'show'])->middleware('permission:settings.manage');
+        Route::put('storage-connections/{id}', [StorageConnectorController::class, 'update'])->middleware('permission:settings.manage');
+        Route::delete('storage-connections/{id}', [StorageConnectorController::class, 'destroy'])->middleware('permission:settings.manage');
+        Route::post('storage-connections/{id}/test', [StorageConnectorController::class, 'test'])->middleware('permission:settings.manage');
+        Route::post('storage-connections/{id}/sync', [StorageConnectorController::class, 'sync'])->middleware('permission:settings.manage');
+
+        // ---- Notion & Atlassian Cloud (Confluence, Jira) ---------------------
+        Route::get('notion', [NotionController::class, 'show'])->middleware('permission:settings.manage');
+        Route::put('notion/credentials', [NotionController::class, 'saveCredentials'])->middleware('permission:settings.manage');
+        Route::delete('notion/credentials', [NotionController::class, 'clearCredentials'])->middleware('permission:settings.manage');
+        Route::get('notion/pages', [NotionController::class, 'pages'])->middleware('permission:settings.manage');
+        Route::put('notion/scope', [NotionController::class, 'chooseScope'])->middleware('permission:settings.manage');
+        Route::post('notion/sync', [NotionController::class, 'sync'])->middleware('permission:settings.manage');
+        Route::delete('notion', [NotionController::class, 'destroy'])->middleware('permission:settings.manage');
+
+        Route::get('atlassian', [AtlassianController::class, 'show'])->middleware('permission:settings.manage');
+        Route::put('atlassian/credentials', [AtlassianController::class, 'saveCredentials'])->middleware('permission:settings.manage');
+        Route::delete('atlassian/credentials', [AtlassianController::class, 'clearCredentials'])->middleware('permission:settings.manage');
+        Route::post('atlassian/{service}/connect', [AtlassianController::class, 'connect'])->middleware('permission:settings.manage');
+        Route::get('atlassian/confluence/sites', [AtlassianController::class, 'confluenceSites'])->middleware('permission:settings.manage');
+        Route::get('atlassian/confluence/spaces', [AtlassianController::class, 'confluenceSpaces'])->middleware('permission:settings.manage');
+        Route::put('atlassian/confluence/scope', [AtlassianController::class, 'chooseConfluenceScope'])->middleware('permission:settings.manage');
+        Route::get('atlassian/jira/sites', [AtlassianController::class, 'jiraSites'])->middleware('permission:settings.manage');
+        Route::get('atlassian/jira/projects', [AtlassianController::class, 'jiraProjects'])->middleware('permission:settings.manage');
+        Route::put('atlassian/jira/scope', [AtlassianController::class, 'chooseJiraScope'])->middleware('permission:settings.manage');
+        Route::post('atlassian/{service}/sync', [AtlassianController::class, 'sync'])->middleware('permission:settings.manage');
+        Route::delete('atlassian/{service}', [AtlassianController::class, 'destroy'])->middleware('permission:settings.manage');
+
+        // ---- CRM Connectors (Salesforce, HubSpot, Zoho CRM) ------------------
+        Route::get('crm', [CrmController::class, 'show'])->middleware('permission:settings.manage');
+        Route::put('crm/{service}/credentials', [CrmController::class, 'saveCredentials'])->middleware('permission:settings.manage');
+        Route::delete('crm/{service}/credentials', [CrmController::class, 'clearCredentials'])->middleware('permission:settings.manage');
+        Route::post('crm/{service}/connect', [CrmController::class, 'connect'])->middleware('permission:settings.manage');
+        Route::put('crm/{service}/scope', [CrmController::class, 'chooseScope'])->middleware('permission:settings.manage');
+        Route::post('crm/{service}/sync', [CrmController::class, 'sync'])->middleware('permission:settings.manage');
+        Route::delete('crm/{service}', [CrmController::class, 'destroy'])->middleware('permission:settings.manage');
+
+        // ---- Enterprise System Connectors (SAP, Odoo, ServiceNow) ------------
+        Route::get('enterprise-systems/{service}', [EnterpriseSystemController::class, 'index'])->middleware('permission:settings.manage');
+        Route::post('enterprise-systems/{service}', [EnterpriseSystemController::class, 'store'])->middleware('permission:settings.manage');
+        Route::put('enterprise-systems/{service}/{id}', [EnterpriseSystemController::class, 'update'])->middleware('permission:settings.manage');
+        Route::delete('enterprise-systems/{service}/{id}', [EnterpriseSystemController::class, 'destroy'])->middleware('permission:settings.manage');
+        Route::post('enterprise-systems/{service}/{id}/test', [EnterpriseSystemController::class, 'test'])->middleware('permission:settings.manage');
+        Route::get('enterprise-systems/{service}/{id}/discover', [EnterpriseSystemController::class, 'discover'])->middleware('permission:settings.manage');
+        Route::post('enterprise-systems/{service}/{id}/sync', [EnterpriseSystemController::class, 'sync'])->middleware('permission:settings.manage');
+
+        // ---- HR & Identity Connectors (Workday, Darwinbox, Okta, Entra) ------
+        Route::get('hr-identity', [HrIdentityController::class, 'show'])->middleware('permission:settings.manage');
+        Route::post('hr-identity/entra/connect', [HrIdentityController::class, 'connectEntra'])->middleware('permission:settings.manage');
+        Route::put('hr-identity/{service}', [HrIdentityController::class, 'save'])->middleware('permission:settings.manage');
+        Route::delete('hr-identity/{service}', [HrIdentityController::class, 'destroy'])->middleware('permission:settings.manage');
+        Route::post('hr-identity/{service}/test', [HrIdentityController::class, 'test'])->middleware('permission:settings.manage');
+        Route::post('hr-identity/{service}/sync', [HrIdentityController::class, 'sync'])->middleware('permission:settings.manage');
+
+        // ---- Analytics Connectors (Snowflake, BigQuery, Power BI, Tableau) ---
+        Route::get('analytics-connectors/summary', [AnalyticsConnectorController::class, 'summary'])->middleware('permission:settings.manage');
+        Route::post('analytics-connectors/powerbi/connect', [AnalyticsConnectorController::class, 'powerbiConnect'])->middleware('permission:settings.manage');
+        Route::get('analytics-connectors/{service}', [AnalyticsConnectorController::class, 'index'])->middleware('permission:settings.manage');
+        Route::post('analytics-connectors/{service}', [AnalyticsConnectorController::class, 'store'])->middleware('permission:settings.manage');
+        Route::put('analytics-connectors/{service}/{id}', [AnalyticsConnectorController::class, 'update'])->middleware('permission:settings.manage');
+        Route::delete('analytics-connectors/{service}/{id}', [AnalyticsConnectorController::class, 'destroy'])->middleware('permission:settings.manage');
+        Route::post('analytics-connectors/{service}/{id}/test', [AnalyticsConnectorController::class, 'test'])->middleware('permission:settings.manage');
+        Route::get('analytics-connectors/{service}/{id}/discover', [AnalyticsConnectorController::class, 'discover'])->middleware('permission:settings.manage');
+        Route::post('analytics-connectors/{service}/{id}/sync', [AnalyticsConnectorController::class, 'sync'])->middleware('permission:settings.manage');
+
+        // ---- Catalog, Lineage & GitHub Connectors ----------------------------
+        Route::get('clg-connections', [CatalogLineageGithubController::class, 'index'])->middleware('permission:settings.manage');
+        Route::post('clg-connections', [CatalogLineageGithubController::class, 'store'])->middleware('permission:settings.manage');
+        Route::get('clg-connections/{id}', [CatalogLineageGithubController::class, 'show'])->middleware('permission:settings.manage');
+        Route::put('clg-connections/{id}', [CatalogLineageGithubController::class, 'update'])->middleware('permission:settings.manage');
+        Route::delete('clg-connections/{id}', [CatalogLineageGithubController::class, 'destroy'])->middleware('permission:settings.manage');
+        Route::post('clg-connections/{id}/test', [CatalogLineageGithubController::class, 'test'])->middleware('permission:settings.manage');
+        Route::post('clg-connections/{id}/discover', [CatalogLineageGithubController::class, 'discover'])->middleware('permission:settings.manage');
+        Route::get('clg-connections/{id}/repos', [CatalogLineageGithubController::class, 'repos'])->middleware('permission:settings.manage');
+        Route::post('clg-connections/{id}/sync', [CatalogLineageGithubController::class, 'sync'])->middleware('permission:settings.manage');
+        Route::post('clg-connections/{id}/webhook/rotate', [CatalogLineageGithubController::class, 'rotateWebhook'])->middleware('permission:settings.manage');
+
+        // ---- External Intelligence Connectors --------------------------------
+        Route::get('external-intel/worldbank/indicators', [ExternalIntelligenceController::class, 'indicators'])->middleware('permission:settings.manage');
+        Route::get('external-intel/{service}', [ExternalIntelligenceController::class, 'show'])->middleware('permission:settings.manage');
+        Route::put('external-intel/{service}', [ExternalIntelligenceController::class, 'upsert'])->middleware('permission:settings.manage');
+        Route::delete('external-intel/{service}/credentials', [ExternalIntelligenceController::class, 'clearCredentials'])->middleware('permission:settings.manage');
+        Route::post('external-intel/{service}/sync', [ExternalIntelligenceController::class, 'sync'])->middleware('permission:settings.manage');
+        Route::delete('external-intel/{service}', [ExternalIntelligenceController::class, 'destroy'])->middleware('permission:settings.manage');
 
         Route::get('readiness-checks/{tenantId}', [ReadinessCheckController::class, 'index'])->middleware('permission:settings.manage');
         Route::post('readiness-checks', [ReadinessCheckController::class, 'store'])->middleware('permission:settings.manage');

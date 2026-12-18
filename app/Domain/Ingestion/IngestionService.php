@@ -858,7 +858,13 @@ final class IngestionService
         // A source may declare `measure_optional` (the SQL Database Connector
         // does, for entity tables such as students that carry no numeric
         // measure). Every other dataset keeps the original three-field rule.
-        $measureOptional = in_array($batch->sourceType, ['sql_connector', 'google_drive'], true) && ($source['config']['measure_optional'] ?? false) === true;
+        $measureOptional = in_array($batch->sourceType, [
+            'sql_connector', 'google_drive', 'sharepoint', 'outlook', 'onedrive', 'teams', 'slack', 'rest_api', 'gmail', 'google_calendar',
+            's3', 'localfs', 'notion', 'confluence', 'jira', 'salesforce', 'hubspot', 'zohocrm', 'sap', 'odoo', 'servicenow',
+            'workday', 'darwinbox', 'okta', 'entra', 'snowflake', 'bigquery', 'powerbi', 'tableau',
+            'atlan', 'openmetadata', 'dbt', 'openlineage', 'github',
+            'external_search', 'external_news', 'worldbank', 'datagovin', 'mca', 'rbi', 'sebi',
+        ], true) && ($source['config']['measure_optional'] ?? false) === true;
 
         if (! $map->has('external_ref') || ! $map->has('subject_ref') || (! $measureOptional && ! $map->has('measure'))) {
             throw new \InvalidArgumentException(
@@ -871,7 +877,13 @@ final class IngestionService
         // `upsert` lets a connector apply source corrections (an updated row in
         // the customer's database). Without it the long-standing rule stands:
         // the first stored value wins and a changed re-import is only logged.
-        $upsert = in_array($batch->sourceType, ['sql_connector', 'google_drive'], true) && ($config['sync_mode'] ?? null) === 'upsert';
+        $upsert = in_array($batch->sourceType, [
+            'sql_connector', 'google_drive', 'sharepoint', 'outlook', 'onedrive', 'teams', 'slack', 'rest_api', 'gmail', 'google_calendar',
+            's3', 'localfs', 'notion', 'confluence', 'jira', 'salesforce', 'hubspot', 'zohocrm', 'sap', 'odoo', 'servicenow',
+            'workday', 'darwinbox', 'okta', 'entra', 'snowflake', 'bigquery', 'powerbi', 'tableau',
+            'atlan', 'openmetadata', 'dbt', 'openlineage', 'github',
+            'external_search', 'external_news', 'worldbank', 'datagovin', 'mca', 'rbi', 'sebi',
+        ], true) && ($config['sync_mode'] ?? null) === 'upsert';
         $updated = 0;
         $dataset = (string) ($config['dataset'] ?? $batch->sourceKey);
         $unit = (string) ($config['measure_unit'] ?? '');

@@ -39,6 +39,15 @@ final class NetworkGuard
 
     private const LOOPBACK = ['127.0.0.0/8', '::1/128'];
 
+    /** @var (callable(string): array<int, string>)|null test seam: replaces DNS (never set in production code) */
+    private $resolver;
+
+    /** @param (callable(string): array<int, string>)|null $resolver */
+    public function __construct(?callable $resolver = null)
+    {
+        $this->resolver = $resolver;
+    }
+
     /**
      * @return string the validated IP address to connect to
      *
@@ -76,6 +85,10 @@ final class NetworkGuard
 
         if (filter_var($literal, FILTER_VALIDATE_IP)) {
             return [$this->unwrapMapped($literal)];
+        }
+
+        if ($this->resolver !== null) {
+            return array_values(array_unique(array_map(fn ($ip) => $this->unwrapMapped((string) $ip), (array) ($this->resolver)($host))));
         }
 
         $ips = [];

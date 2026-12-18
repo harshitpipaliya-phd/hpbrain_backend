@@ -211,6 +211,68 @@ return [
         'state_ttl_seconds' => 600,
     ],
 
+    // Microsoft 365 connectors (SharePoint files, Outlook mail + calendar) via
+    // Microsoft Graph, delegated READ-ONLY permissions. The Entra ID app
+    // (client id / secret / directory) is normally entered in the app per
+    // organization and stored encrypted; the values here are an optional
+    // server-wide fallback and are blank by default.
+    'microsoft' => [
+        'client_id'       => env('MICROSOFT_CLIENT_ID'),
+        'client_secret'   => env('MICROSOFT_CLIENT_SECRET'),
+        // GUID, domain name, or common|organizations|consumers.
+        'directory'       => env('MICROSOFT_DIRECTORY', 'organizations'),
+        // Optional override; normally empty and url('/api/v1/microsoft/callback') is used.
+        'redirect_uri'    => env('MICROSOFT_REDIRECT_URI'),
+        'frontend_url'    => env('MICROSOFT_FRONTEND_URL', env('CORS_ORIGIN', 'http://localhost:5173')),
+        // Incremental, read-only scopes: each service asks only for its own.
+        'scopes' => [
+            'sharepoint' => 'offline_access User.Read Sites.Read.All Files.Read.All',
+            'outlook'    => 'offline_access User.Read Mail.Read Calendars.Read',
+            // OneDrive/Teams block (added later): ChannelMessage.Read.All needs ADMIN CONSENT.
+            'onedrive'   => 'offline_access User.Read Files.Read.All',
+            'teams'      => 'offline_access User.Read Team.ReadBasic.All Channel.ReadBasic.All ChannelMessage.Read.All',
+        ],
+        'max_files'          => 2000,
+        'max_messages'       => 2000,
+        'max_events'         => 1000,
+        'max_thread_fetches' => 100,   // Teams: replies are fetched for at most this many changed threads per sync
+        'text_excerpt_chars' => 4000,
+        'state_ttl_seconds'  => 600,
+    ],
+
+    // Gmail + Google Calendar connectors (read-only). They reuse the organization's Google app keys
+    // (hpbrain_drive_settings, else brain.google_drive.*), so only the redirect URI below must
+    // additionally be registered in that Google app.
+    'google_workspace' => [
+        'redirect_uri'    => env('GOOGLE_WORKSPACE_REDIRECT_URI'),   // normally empty: url('/api/v1/google-workspace/callback')
+        'frontend_url'    => env('GOOGLE_WORKSPACE_FRONTEND_URL', env('CORS_ORIGIN', 'http://localhost:5173')),
+        'scopes' => [
+            'gmail'    => 'https://www.googleapis.com/auth/gmail.readonly',
+            'calendar' => 'https://www.googleapis.com/auth/calendar.readonly',
+        ],
+        'max_messages'       => 2000,
+        'max_events'         => 1000,
+        'text_excerpt_chars' => 4000,
+        'state_ttl_seconds'  => 600,
+    ],
+
+    // Slack connector (PUBLIC channels -> messages) via the Slack Web API, bot token, read-only scopes.
+    // The Slack app's client id / secret are entered in the app per organization and stored encrypted;
+    // nothing here is a secret. Add users:read to the Slack app AND to scopes to resolve author names.
+    'slack' => [
+        'scopes'             => env('SLACK_SCOPES', 'channels:read,channels:history'),
+        // Optional override; normally empty and url('/api/v1/slack/callback') is used.
+        'redirect_uri'       => env('SLACK_REDIRECT_URI'),
+        'frontend_url'       => env('SLACK_FRONTEND_URL', env('CORS_ORIGIN', 'http://localhost:5173')),
+        'max_messages'       => 5000,
+        'max_threads'        => 100,
+        'max_user_lookups'   => 200,
+        // Each sync re-reads this many seconds before the saved cursor so recent edits are re-upserted.
+        'edit_window_seconds' => 86400,
+        'text_excerpt_chars' => 4000,
+        'state_ttl_seconds'  => 600,
+    ],
+
     'db_connector' => [
         // Native drivers the connector may use. A driver is only OFFERED when its
         // PDO extension is also loaded on this server.
@@ -233,6 +295,142 @@ return [
         'page_size'             => 1000,
         'max_rows_per_table'    => 200000,
         'sync_interval_minutes' => 60,
+    ],
+
+    // --- REST API connector + inbound webhook (read-only GET; host guard is the SQL connector's NetworkGuard) ---
+    'rest_connector' => [
+        'timeout_seconds'      => 15,
+        'max_response_bytes'   => 5 * 1024 * 1024,
+        'max_pages'            => 50,
+        'max_records_per_sync' => 10000,
+        'max_field_map'        => 40,
+        'value_max_chars'      => 4000,
+        'webhook_max_bytes'    => 1024 * 1024,
+        'webhook_max_records'  => 1000,
+        'webhook_skew_seconds' => 300,
+    ],
+
+    // --- Storage connectors: Amazon S3 ('s3') and Local File System ('localfs') ---
+    'storage' => [
+        'max_objects'        => 2000,
+        'max_file_bytes'     => 2 * 1024 * 1024,
+        'max_list_bytes'     => 5 * 1024 * 1024,
+        'text_excerpt_chars' => 4000,
+        'timeout_seconds'    => 15,
+    ],
+
+    'local_fs' => [
+        // Admin allow-list of root directories. Never accept arbitrary paths from requests.
+        'roots'     => [storage_path('app/connectors/local')],
+        'max_files' => 2000,
+    ],
+
+    // Notion (internal integration token), Confluence Cloud & Jira Cloud (shared Atlassian OAuth 2.0 3LO).
+    'atlassian_notion' => [
+        'notion' => [
+            'max_pages'          => 500,
+            'text_excerpt_chars' => 4000,
+        ],
+        'atlassian' => [
+            'redirect_uri'      => env('ATLASSIAN_REDIRECT_URI'),
+            'frontend_url'      => env('ATLASSIAN_FRONTEND_URL', env('CORS_ORIGIN', 'http://localhost:5173')),
+            'state_ttl_seconds' => 600,
+            'scopes' => [
+                'confluence' => 'read:confluence-content.all read:confluence-space.summary offline_access',
+                'jira'       => 'read:jira-work read:jira-user offline_access',
+            ],
+        ],
+        'confluence' => [
+            'max_pages'          => 1000,
+            'text_excerpt_chars' => 4000,
+        ],
+        'jira' => [
+            'max_issues'                => 1000,
+            'description_excerpt_chars' => 2000,
+            'comments_excerpt_chars'    => 2000,
+        ],
+    ],
+
+    // CRM Connectors (Salesforce, HubSpot, Zoho CRM)
+    'crm' => [
+        'redirect_uri'           => env('CRM_REDIRECT_URI'),
+        'frontend_url'           => env('CRM_FRONTEND_URL', env('CORS_ORIGIN', 'http://localhost:5173')),
+        'salesforce_api_version' => 'v60.0',
+        'max_records_per_sync'   => 10000,
+        'max_pages_per_object'   => 50,
+        'text_excerpt_chars'     => 2000,
+        'state_ttl_seconds'      => 600,
+    ],
+
+    // Enterprise Systems (SAP OData, Odoo, ServiceNow)
+    'enterprise_systems' => [
+        'allow_custom_servicenow_hosts' => env('SERVICENOW_ALLOW_CUSTOM_HOSTS', false),
+        'timeout_seconds'               => (int) env('ESYS_TIMEOUT_SECONDS', 15),
+        'max_response_bytes'            => (int) env('ESYS_MAX_RESPONSE_BYTES', 5242880),
+        'max_pages'                     => (int) env('ESYS_MAX_PAGES', 50),
+        'max_records_per_sync'          => (int) env('ESYS_MAX_RECORDS_PER_SYNC', 10000),
+        'page_size'                     => (int) env('ESYS_PAGE_SIZE', 200),
+    ],
+
+    // HR & Identity Connectors (Workday, Darwinbox, Okta, Microsoft Entra ID)
+    'hr_identity' => [
+        'timeout_seconds'      => 15,
+        'max_response_bytes'   => 5 * 1024 * 1024,
+        'max_pages'            => 50,
+        'max_records_per_sync' => 10000,
+        'state_ttl_seconds'    => 600,
+        'entra_redirect_uri'   => env('HR_ENTRA_REDIRECT_URI'),
+        'frontend_url'         => env('HR_FRONTEND_URL', env('CORS_ORIGIN', 'http://localhost:5173')),
+    ],
+
+    // Analytics Connectors (Snowflake, Google BigQuery, Power BI, Tableau)
+    'analytics' => [
+        'frontend_url'                => env('ANALYTICS_FRONTEND_URL', env('CORS_ORIGIN', 'http://localhost:5173')),
+        'state_ttl_seconds'           => 600,
+        'max_response_bytes'          => 5 * 1024 * 1024,
+        'snowflake_timeout_seconds'   => 30,
+        'snowflake_max_rows'          => 10000,
+        'bigquery_max_bytes'          => 1073741824,
+        'bigquery_max_rows'           => 10000,
+        'bigquery_timeout_ms'         => 30000,
+        'powerbi_redirect_uri'        => env('POWERBI_REDIRECT_URI'),
+        'powerbi_max_workspaces'      => 20,
+        'powerbi_max_refresh_lookups' => 50,
+        'tableau_api_version'         => '3.22',
+        'tableau_max_pages'           => 20,
+    ],
+
+    // Catalog, Lineage & GitHub connectors (Atlan, OpenMetadata, dbt Cloud, OpenLineage, GitHub)
+    'clg_connectors' => [
+        'timeout_seconds'      => 15,
+        'max_response_bytes'   => 5 * 1024 * 1024,
+        'max_pages'            => 50,
+        'max_records_per_sync' => 10000,
+        'max_repos'            => 20,
+        'excerpt_chars'        => 4000,
+        'webhook_max_bytes'    => 1024 * 1024,
+        'webhook_skew_seconds' => 300,
+    ],
+
+    // External Intelligence Connectors (Google Search, Google News, World Bank, data.gov.in, MCA, RBI, SEBI)
+    'external_intel' => [
+        'timeout_seconds'    => 15,
+        'max_response_bytes' => 5 * 1024 * 1024,
+        'max_items_per_sync' => 200,
+        'max_topics'         => 20,
+        'summary_max_chars'  => 1500,
+        'gsearch_daily_cap'  => (int) env('GSEARCH_DAILY_CAP', 100),
+        'rbi_feeds' => [
+            'press_releases' => ['label' => 'RBI Press Releases', 'url' => 'https://www.rbi.org.in/pressreleases_rss.xml'],
+            'notifications'  => ['label' => 'RBI Notifications & Circulars', 'url' => 'https://www.rbi.org.in/notifications_rss.xml'],
+            'speeches'       => ['label' => 'RBI Speeches', 'url' => 'https://www.rbi.org.in/speeches_rss.xml'],
+            'publications'   => ['label' => 'RBI Publications', 'url' => 'https://www.rbi.org.in/publications_rss.xml'],
+        ],
+        'sebi_feeds' => [
+            'all'            => ['label' => 'SEBI All Updates', 'url' => 'https://www.sebi.gov.in/sebirss.xml'],
+            'press_releases' => ['label' => 'SEBI Press Releases', 'url' => 'https://www.sebi.gov.in/sebirss.xml?dept=press'],
+            'circulars'      => ['label' => 'SEBI Circulars', 'url' => 'https://www.sebi.gov.in/sebirss.xml?dept=circulars'],
+        ],
     ],
 
     'operational_signals' => [
