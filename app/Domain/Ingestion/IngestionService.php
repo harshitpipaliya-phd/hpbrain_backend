@@ -430,6 +430,33 @@ final class IngestionService
             }
         }
 
+        if ($success > 0 && app()->bound(\App\Domain\Graph\Enrichment\GraphEnrichmentPipelineService::class)) {
+            try {
+                $records = [];
+                foreach ($created['signals'] as $signalId) {
+                    $records[] = [
+                        'type' => 'Signal',
+                        'id' => $signalId,
+                        'name' => "Signal {$signalId}",
+                        'attributes' => ['job_id' => $jobId, 'source_key' => $batch->sourceKey],
+                    ];
+                }
+                app(\App\Domain\Graph\Enrichment\GraphEnrichmentPipelineService::class)->process(
+                    'connector',
+                    [
+                        'source_id' => $batch->sourceKey,
+                        'source_name' => $batch->sourceKey,
+                        'records' => $records,
+                    ],
+                    $tenantId,
+                    'K-12',
+                    "ingestion:{$batch->sourceKey}:{$jobId}",
+                );
+            } catch (\Throwable) {
+                // Enrichment is best-effort and must not break commit.
+            }
+        }
+
         return [
             'success'    => $success,
             'errors'     => $errors,

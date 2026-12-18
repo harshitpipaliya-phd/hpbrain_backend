@@ -47,6 +47,7 @@ use App\Http\Controllers\Api\ExecutorController;
 use App\Http\Controllers\Api\FeatureFlagController;
 use App\Http\Controllers\Api\FormController;
 use App\Http\Controllers\Api\GraphController;
+use App\Http\Controllers\Api\GraphQuarantineController;
 use App\Http\Controllers\Api\HypothesisController;
 use App\Http\Controllers\Api\ImportController;
 use App\Http\Controllers\Api\IndustryController;
@@ -753,6 +754,10 @@ Route::prefix('v1')->group(function () {
         Route::get('graph/{tenantId}/summary', [GraphController::class, 'summary']);
         Route::get('graph/{tenantId}/vocabulary', [GraphController::class, 'vocabulary']);
         Route::get('graph/{tenantId}/search', [GraphController::class, 'search']);
+        Route::get('graph/{tenantId}/quarantine', [GraphQuarantineController::class, 'index']);
+        Route::get('graph/{tenantId}/quarantine/{id}', [GraphQuarantineController::class, 'show']);
+        Route::post('graph/{tenantId}/quarantine/{id}/approve', [GraphQuarantineController::class, 'approve'])->middleware('permission:update');
+        Route::post('graph/{tenantId}/quarantine/{id}/reject', [GraphQuarantineController::class, 'reject'])->middleware('permission:update');
 
         // The Signal->Evidence->Case->Hypothesis->Recommendation->Decision
         // trail for one intelligence-chain node — read-side plumbing for

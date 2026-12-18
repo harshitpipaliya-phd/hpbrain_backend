@@ -86,5 +86,18 @@ final class IntelligenceServiceProvider extends ServiceProvider
         // interface so callers (SharedContextController, future GraphRag
         // callers) never depend on the concrete class.
         $this->app->bind(ContextAssemblyContract::class, ContextAssembler::class);
+
+        $this->app->scoped(\App\Domain\Graph\Enrichment\GraphEnrichmentEngine::class, function ($app) {
+            return new \App\Domain\Graph\Enrichment\GraphEnrichmentEngine(
+                quarantineRepository: $app->make(\App\Domain\Graph\Enrichment\QuarantineRepository::class),
+            );
+        });
+
+        $this->app->scoped(\App\Domain\Graph\Enrichment\GraphEnrichmentPipelineService::class, function ($app) {
+            return new \App\Domain\Graph\Enrichment\GraphEnrichmentPipelineService(
+                $app->make(\App\Domain\Graph\Enrichment\GraphEnrichmentEngine::class),
+                $app->make(\App\Domain\Graph\Enrichment\GraphEnrichmentOutboxAdapter::class),
+            );
+        });
     }
 }
