@@ -71,6 +71,11 @@ A clean lookup that genuinely finds nothing is `not_found` (at the whole-assembl
 EB's single-subject design) or `not_synced` (at the per-reference level) — these two states must never be
 conflated.
 
+For EB's entity-specific Knowledge Ask endpoint, `graph_unavailable` means the selected entity could not be
+verified. The endpoint returns HTTP 503 with `answerStatus: context_unavailable` and the context trace ID;
+it does not retrieve evidence or call the model for that subject. Other context consumers must make their
+own fail-closed decision before using an unverified reference.
+
 ## Fail-closed rule for any Graph RAG-shaped consumer (e.g. `KnowledgeAskController`)
 
 - `Rejected::UNAUTHORIZED` → reject the entity-specific request outright; never fall back to a broader

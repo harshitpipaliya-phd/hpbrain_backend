@@ -34,7 +34,7 @@ use Ramsey\Uuid\Uuid;
  * says exactly that, honestly, rather than implying a finer-grained check
  * that does not exist.
  */
-final class EvidenceOrchestrator
+final class EvidenceOrchestrator implements RagEvidenceContract
 {
     /** Mirrors GraphRagContextBuilder::GRAPH_MATCH_LIMIT — same bound, same spirit. */
     private const GRAPH_MATCH_LIMIT = 5;
@@ -64,6 +64,28 @@ final class EvidenceOrchestrator
         private readonly EvidenceAccessGate $accessGate,
         private readonly EvidenceBudgetEnforcer $budgetEnforcer,
     ) {
+    }
+
+    public function retrieve(array $scope, string $query, array $hints = []): RagEvidenceResult|Rejected
+    {
+        $tenantId = trim((string) ($scope['tenantId'] ?? $scope['tenant_id'] ?? ''));
+        if ($tenantId === '') {
+            return new Rejected(
+                reasonCode: 'MISSING_TENANT_SCOPE',
+                message: 'Server-resolved tenantId is required in scope.',
+            );
+        }
+
+        $options = array_filter([
+            'subjectType' => $scope['subjectType'] ?? $scope['entityType'] ?? null,
+            'subjectId' => $scope['subjectId'] ?? $scope['entityId'] ?? null,
+            'role' => $scope['role'] ?? null,
+            'roleCategory' => $scope['roleCategory'] ?? null,
+            'module' => $scope['module'] ?? null,
+            'situation' => $scope['situation'] ?? null,
+        ], static fn (mixed $v): bool => $v !== null && $v !== '');
+
+        return $this->build($tenantId, $query, array_merge($options, $hints));
     }
 
     /**

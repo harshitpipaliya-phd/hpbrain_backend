@@ -86,6 +86,40 @@ final class KnowledgeAskSharedContextTest extends TestCase
         self::assertSame(0, $body['documentsFound']);
     }
 
+    public function test_graph_failure_does_not_retrieve_for_an_unverified_subject(): void
+    {
+        $this->app->bind(ContextAssemblyContract::class, fn () => new class implements ContextAssemblyContract {
+            public function assemble(array $scope, array $hints = []): ContextObject|Rejected
+            {
+                return new ContextObject(
+                    contextSchemaVersion: 1, tenantId: $scope['tenant_id'], userId: $scope['user_id'],
+                    sessionId: null, taskId: null, intentHint: null, role: 'admin', roleCategory: 'admin',
+                    module: null, authorizationScope: [], entityType: 'Person', entityId: 'unverified',
+                    knowledgeRefs: [['entityType' => 'Person', 'entityId' => 'unverified',
+                        'tenantId' => $scope['tenant_id'], 'source' => 'graph_unavailable', 'verified' => false]],
+                    knowledgeGraphSource: 'graph_unavailable', situation: null, decisionId: null,
+                    decisionType: null, evidenceRefs: [], confidence: null, explanation: null,
+                    sourceRecordRefs: [], assemblyTimestamp: '2026-01-01T00:00:00Z',
+                    accessControlResult: 'tenant_scope', traceId: 'test-trace',
+                );
+            }
+
+            public function historyFor(string $tenantId, string $decisionId): array
+            {
+                return [];
+            }
+        });
+
+        $this->withHeaders($this->auth())
+            ->postJson('/api/v1/knowledge/'.self::TENANT.'/ask', [
+                'query' => 'anything', 'subjectType' => 'Person', 'subjectId' => 'unverified',
+            ])
+            ->assertStatus(503)
+            ->assertJsonPath('answerStatus', 'context_unavailable')
+            ->assertJsonPath('documentsFound', 0)
+            ->assertJsonPath('traceId', 'test-trace');
+    }
+
     public function test_a_nonexistent_subject_falls_through_to_general_retrieval_same_as_no_subject_at_all(): void
     {
         // not_found carries no authorization concern — the baseline,

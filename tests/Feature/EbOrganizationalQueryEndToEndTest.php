@@ -7,6 +7,7 @@ namespace Tests\Feature;
 use App\Domain\Ai\AiProvider;
 use App\Domain\Ai\AiRequest;
 use App\Domain\Ai\AiResponse;
+use App\Domain\GraphRag\Evaluation\GraphRagEvaluationDataset;
 use App\Support\Jwt;
 use Illuminate\Support\Facades\DB;
 use Ramsey\Uuid\Uuid;
@@ -146,5 +147,59 @@ final class EbOrganizationalQueryEndToEndTest extends TestCase
             ->first();
 
         self::assertNotNull($row, 'the trim must be audited');
+    }
+
+    // --- Shared Evidence Contract Evaluation & Integration layer: the
+    // versioned dataset's missing_data/ambiguous_scope cases, run over the
+    // same real HTTP endpoint (incl. the jwt/tenant/permission:create
+    // middleware stack) this class already exercises for its own fixture —
+    // GraphRagEvaluationService (App\Domain\GraphRag\Evaluation) runs the
+    // FULL dataset, but does so by replicating the pipeline directly rather
+    // than over HTTP (see that class's own docblock for why); these two
+    // cases specifically are re-proven here, end to end, through the real
+    // route. ---
+
+    private function datasetCase(string $caseType): array
+    {
+        foreach (GraphRagEvaluationDataset::cases() as $case) {
+            if ($case['caseType'] === $caseType) {
+                return $case;
+            }
+        }
+
+        self::fail('GraphRagEvaluationDataset has no case of type '.$caseType);
+    }
+
+    public function test_the_datasets_missing_data_case_yields_ok_no_evidence_over_real_http(): void
+    {
+        $this->withModel();
+        $case = $this->datasetCase('missing_data');
+
+        $body = $this->withHeaders($this->auth())
+            ->postJson('/api/v1/knowledge/'.self::TENANT.'/ask', ['query' => $case['query']])
+            ->assertOk()
+            ->json();
+
+        self::assertSame($case['expectedAnswerStatus'], $body['answerStatus']);
+        self::assertSame(0, $body['documentsFound']);
+        self::assertSame([], $body['sources']);
+    }
+
+    public function test_the_datasets_ambiguous_scope_case_is_rejected_over_real_http(): void
+    {
+        $case = $this->datasetCase('ambiguous_scope');
+
+        $body = $this->withHeaders($this->auth())
+            ->postJson('/api/v1/knowledge/'.self::TENANT.'/ask', [
+                'query' => $case['query'],
+                'subjectType' => $case['subjectType'],
+                // subjectId deliberately omitted, per the case definition.
+            ])
+            ->assertStatus(422)
+            ->json();
+
+        self::assertSame($case['expectedAnswerStatus'], $body['answerStatus']);
+        self::assertNull($body['answer']);
+        self::assertSame(0, $body['documentsFound']);
     }
 }

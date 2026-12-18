@@ -132,6 +132,20 @@ final class KnowledgeAskController extends Controller
                 // this exact request would have had if no subject had been
                 // given in the first place.
             } else {
+                // A failed graph lookup cannot establish that the selected
+                // subject belongs to this tenant. Do not retrieve evidence
+                // using an unverified subject when the graph is unavailable.
+                foreach ($context->knowledgeRefs as $reference) {
+                    if (($reference['source'] ?? null) === 'graph_unavailable') {
+                        return response()->json([
+                            'query' => $query,
+                            'documentsFound' => 0,
+                            'answer' => null,
+                            'answerStatus' => 'context_unavailable',
+                            'traceId' => $context->traceId,
+                        ], 503);
+                    }
+                }
                 $options = $this->optionsFromContext($context);
             }
         }
