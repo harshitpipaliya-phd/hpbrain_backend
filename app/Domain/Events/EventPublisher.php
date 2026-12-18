@@ -134,10 +134,36 @@ final class EventPublisher
         }
 
         try {
-            return $this->publishRow(
+            $eventId = $this->publishRow(
                 $event, $tenantId, $entityType, $entityId, $actorId, $payload,
                 $correlationId ?? $entityId, $causationId
             );
+
+            if ($eventId !== null && app()->bound(\App\Domain\Graph\Enrichment\GraphEnrichmentPipelineService::class)) {
+                try {
+                    $domainContext = (string) ($payload['domain_context'] ?? 'K-12');
+                    app(\App\Domain\Graph\Enrichment\GraphEnrichmentPipelineService::class)->process(
+                        'system_activity',
+                        [
+                            'activity_id' => $eventId,
+                            'event' => $event->value,
+                            'events' => [[
+                                'entity_type' => $entityType,
+                                'entity_id' => $entityId,
+                                'entity_name' => (string) ($payload['name'] ?? $payload['title'] ?? $entityId),
+                                'attributes' => $payload,
+                            ]],
+                        ],
+                        $tenantId,
+                        $domainContext,
+                        "{$event->value}:{$entityType}:{$entityId}",
+                    );
+                } catch (\Throwable) {
+                    // Enrichment failure must never corrupt the original event workflow.
+                }
+            }
+
+            return $eventId;
         } catch (AlreadyPublished) {
             return null;
         }
