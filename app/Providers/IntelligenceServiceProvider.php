@@ -93,6 +93,20 @@ final class IntelligenceServiceProvider extends ServiceProvider
             );
         });
 
+        $this->app->scoped(\Laudis\Neo4j\Contracts\ClientInterface::class, function (): \Laudis\Neo4j\Contracts\ClientInterface {
+            $uri = (string) config('graph.neo4j.uri', '');
+            if ($uri === '') {
+                throw new \App\Domain\Graph\GraphUnavailableException('NEO4J_URI is not configured.');
+            }
+
+            return \Laudis\Neo4j\ClientBuilder::create()
+                ->withDriver('neo4j', $uri, \Laudis\Neo4j\Authentication\Authenticate::basic(
+                    (string) config('graph.neo4j.username', ''),
+                    (string) config('graph.neo4j.password', ''),
+                ))
+                ->build();
+        });
+
         $this->app->scoped(\App\Domain\Graph\Enrichment\GraphEnrichmentPipelineService::class, function ($app) {
             return new \App\Domain\Graph\Enrichment\GraphEnrichmentPipelineService(
                 $app->make(\App\Domain\Graph\Enrichment\GraphEnrichmentEngine::class),
