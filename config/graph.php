@@ -34,6 +34,21 @@ return [
         'database' => env('NEO4J_DATABASE', 'neo4j'),
     ],
 
+    'neo4j_g2g' => [
+        'uri'      => env('NEO4J_G2G_URI'),
+        'username' => env('NEO4J_G2G_USERNAME'),
+        'password' => env('NEO4J_G2G_PASSWORD'),
+        'database' => env('NEO4J_G2G_DATABASE', 'neo4j'),
+    ],
+
+    'neo4j_k12' => [
+        'uri'      => env('NEO4J_K12_URI'),
+        'http_uri' => env('NEO4J_K12_HTTP_URI'),
+        'username' => env('NEO4J_K12_USERNAME'),
+        'password' => env('NEO4J_K12_PASSWORD'),
+        'database' => env('NEO4J_K12_DATABASE', 'neo4j'),
+    ],
+
     /**
      * Phase 1 KG/CG — the SQL-to-Neo4j outbox. A SECOND gate on top of
      * `driver` above, deliberately: `driver=neo4j` alone only changes which

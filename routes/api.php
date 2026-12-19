@@ -46,6 +46,8 @@ use App\Http\Controllers\Api\EvidenceController;
 use App\Http\Controllers\Api\ExecutorController;
 use App\Http\Controllers\Api\FeatureFlagController;
 use App\Http\Controllers\Api\FormController;
+use App\Http\Controllers\Api\GraphAnalyticsController;
+use App\Http\Controllers\Api\GraphHealthController;
 use App\Http\Controllers\Api\GraphController;
 use App\Http\Controllers\Api\GraphQuarantineController;
 use App\Http\Controllers\Api\HypothesisController;
@@ -1395,6 +1397,21 @@ Route::prefix('v1')->group(function () {
             Route::patch('tool-agents/{id}', [AiStackToolAgentController::class, 'setStatus'])->where('id', $uuid);
             Route::post('tool-agents/{id}/run', [AiStackToolAgentController::class, 'run'])->where('id', $uuid);
             Route::get('tool-agent-runs', [AiStackToolAgentController::class, 'runs']);
+        });
+
+        // Intelligent Relationship Discovery & Graph Analytics Engine
+        Route::prefix('graph/analytics')->group(function (): void {
+            Route::get('discover', [GraphAnalyticsController::class, 'discover']);
+            Route::get('centrality', [GraphAnalyticsController::class, 'centrality']);
+            Route::post('temporal/snapshot', [GraphAnalyticsController::class, 'temporalSnapshot']);
+            Route::post('recommendations/evaluate', [GraphAnalyticsController::class, 'evaluateRecommendation']);
+            Route::post('validate/{product}', [GraphAnalyticsController::class, 'validateProduct']);
+            Route::get('health/dashboard', [GraphHealthController::class, 'dashboard']);
+            Route::post('health/proposals', [GraphHealthController::class, 'propose']);
+            Route::post('health/proposals/{proposalId}/approve', [GraphHealthController::class, 'approve']);
+            Route::post('health/proposals/{proposalId}/reject', [GraphHealthController::class, 'reject']);
+            Route::post('health/proposals/{proposalId}/apply', [GraphHealthController::class, 'apply']);
+            Route::post('health/proposals/{proposalId}/rollback', [GraphHealthController::class, 'rollback']);
         });
     });
 });
