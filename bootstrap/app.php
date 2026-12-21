@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Domain\Universal\UnsupportedEntityException;
+use App\Http\Middleware\AuthenticateCrossProductCaller;
 use App\Http\Middleware\AuthenticateJwt;
 use App\Http\Middleware\EnsureTenantScope;
 use App\Http\Middleware\RequirePermission;
@@ -57,6 +58,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'jwt'    => AuthenticateJwt::class,
             'tenant'     => EnsureTenantScope::class,
             'permission' => RequirePermission::class,
+            'jwt.cross_product' => AuthenticateCrossProductCaller::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions) {

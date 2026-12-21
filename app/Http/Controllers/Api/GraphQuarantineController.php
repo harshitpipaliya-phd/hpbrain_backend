@@ -43,16 +43,18 @@ final class GraphQuarantineController extends Controller
             'notes' => ['nullable', 'string', 'max:1000'],
         ]);
 
-        $user = $request->user();
-        if ($user === null) {
-            return response()->json(['message' => 'Unauthenticated.'], 401);
-        }
+        // `jwt` already verified the caller (routes/api.php) — this app has
+        // no Eloquent user/guard at all (AuthenticateJwt sets request
+        // attributes only), so $request->user() is always null and the old
+        // check here made every call 401 regardless of who sent it.
+        $reviewerId = $request->attributes->get('auth.onBehalfOf')
+            ?? $this->actorId($request);
 
         try {
             $updated = $this->reviewService->approve(
                 tenantId: $tenantId,
                 quarantineId: $id,
-                reviewerId: (string) $user->getAuthIdentifier(),
+                reviewerId: (string) $reviewerId,
                 explicitTargetEntityId: (string) $validated['target_entity_id'],
                 isAuthorized: true,
                 notes: $validated['notes'] ?? null,
@@ -72,16 +74,14 @@ final class GraphQuarantineController extends Controller
             'notes' => ['nullable', 'string', 'max:1000'],
         ]);
 
-        $user = $request->user();
-        if ($user === null) {
-            return response()->json(['message' => 'Unauthenticated.'], 401);
-        }
+        $reviewerId = $request->attributes->get('auth.onBehalfOf')
+            ?? $this->actorId($request);
 
         try {
             $updated = $this->reviewService->reject(
                 tenantId: $tenantId,
                 quarantineId: $id,
-                reviewerId: (string) $user->getAuthIdentifier(),
+                reviewerId: (string) $reviewerId,
                 isAuthorized: true,
                 notes: $validated['notes'] ?? null,
             );

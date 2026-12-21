@@ -6,7 +6,9 @@ namespace App\Domain\Graph\Analytics;
 
 use App\Domain\Graph\GraphQueryPort;
 use App\Domain\Graph\GraphVocabulary;
+use Illuminate\Support\Facades\Log;
 use Laudis\Neo4j\Contracts\ClientInterface;
+use Throwable;
 
 /**
  * Graph analytics engine covering centrality, community detection,
@@ -41,10 +43,20 @@ final class GraphAnalyticsService
         LIMIT \$limit
         CYPHER;
 
-        $result = $this->neo4jClient->run($cypher, [
-            'tenantId' => $tenantId,
-            'limit' => $limit,
-        ]);
+        try {
+            $result = $this->neo4jClient->run($cypher, [
+                'tenantId' => $tenantId,
+                'limit' => $limit,
+            ]);
+        } catch (Throwable $e) {
+            Log::warning('GraphAnalyticsService: degree centrality failed', [
+                'tenant_id' => $tenantId,
+                'label' => $label,
+                'error' => $e->getMessage(),
+            ]);
+
+            return [];
+        }
 
         $rows = [];
         $maxDegree = 1;
@@ -91,11 +103,25 @@ final class GraphAnalyticsService
         LIMIT \$limit
         CYPHER;
 
-        $result = $this->neo4jClient->run($cypher, [
-            'tenantId' => $tenantId,
-            'label' => $label,
-            'limit' => $limit,
-        ]);
+        try {
+            $result = $this->neo4jClient->run($cypher, [
+                'tenantId' => $tenantId,
+                'label' => $label,
+                'limit' => $limit,
+            ]);
+        } catch (Throwable $e) {
+            // Also covers the GDS plugin being absent (an unknown-procedure
+            // error from Neo4j), not just a connection failure — this method
+            // has no probe for that today, so both failure modes degrade the
+            // same way here.
+            Log::warning('GraphAnalyticsService: community detection failed', [
+                'tenant_id' => $tenantId,
+                'label' => $label,
+                'error' => $e->getMessage(),
+            ]);
+
+            return [];
+        }
 
         $communities = [];
         foreach ($result as $record) {

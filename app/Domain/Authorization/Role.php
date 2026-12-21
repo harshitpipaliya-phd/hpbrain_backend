@@ -27,6 +27,14 @@ enum Role: string
     case ADMIN       = 'admin';
     case TENANT_ADMIN = 'tenant_admin';
 
+    // Unified KG Phase 1 — a machine caller from K-12 or G2G reviewing this
+    // tenant's enrichment quarantine / graph health queues. Least-privilege:
+    // read + update only, so a leaked cross-product credential can list and
+    // review those two queues and nothing else in the Brain — no decisions,
+    // no ESO execution, no settings, no other tenant's data (EnsureTenantScope
+    // still binds it to the one tenant its token was minted for).
+    case SERVICE     = 'service';
+
     /** @return array<int, string> */
     public function permissions(): array
     {
@@ -53,6 +61,10 @@ enum Role: string
                 Permission::ESO_EXECUTE->value,
             ],
             self::ADMIN, self::TENANT_ADMIN => Permission::allValues(),
+            self::SERVICE => [
+                Permission::READ->value,
+                Permission::UPDATE->value,
+            ],
         };
     }
 
@@ -78,6 +90,7 @@ enum Role: string
             self::ADMIN, self::TENANT_ADMIN => 'admin',
             self::MANAGER, self::ANALYST => 'staff',
             self::VIEWER => 'viewer',
+            self::SERVICE => 'service',
         };
     }
 }

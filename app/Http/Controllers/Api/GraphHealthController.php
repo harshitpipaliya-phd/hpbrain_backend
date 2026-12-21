@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api;
 
+use App\Domain\Authorization\Role;
 use App\Domain\Graph\Health\GraphChangeGovernanceService;
 use App\Domain\Graph\Health\GraphHealthDashboardService;
 use App\Http\Controllers\Controller;
@@ -19,11 +20,6 @@ final class GraphHealthController extends Controller
 
     public function dashboard(Request $request): JsonResponse
     {
-        $user = $request->user();
-        if ($user === null) {
-            return response()->json(['message' => 'Unauthenticated.'], 401);
-        }
-
         $validated = $request->validate([
             'tenant_id' => ['sometimes', 'string'],
             'product' => ['sometimes', 'string', 'in:EB,K-12,G2G'],
@@ -34,8 +30,12 @@ final class GraphHealthController extends Controller
             'options' => ['sometimes', 'array'],
         ]);
 
-        $authTenantId = (string) ($request->attributes->get('tenant_id') ?? $user->tenant_id ?? $user->institute_id ?? '');
-        $isPlatformAdmin = (bool) ($user->is_platform_admin ?? false);
+        // `jwt`+`tenant` (routes/api.php) already verified the caller and
+        // resolved their own tenant into these attributes — there is no
+        // Eloquent user/guard in this app (see AuthenticateJwt's docblock),
+        // so identity and tenant must come from here, never from $request->user().
+        $authTenantId = $this->authTenantId($request);
+        $isPlatformAdmin = Role::tryFromName($request->attributes->get('auth.role')) === Role::ADMIN;
         $requestedTenantId = isset($validated['tenant_id']) ? (string) $validated['tenant_id'] : $authTenantId;
 
         if ($requestedTenantId === '' || (! $isPlatformAdmin && $requestedTenantId !== $authTenantId)) {
@@ -66,27 +66,34 @@ final class GraphHealthController extends Controller
     {
         $validated = $request->validate([
             'recommendation' => ['required', 'array'],
-            'proposed_by' => ['sometimes', 'string'],
         ]);
 
         $proposal = $this->governance->propose(
             $validated['recommendation'],
-            $validated['proposed_by'] ?? 'system',
+            $this->actorId($request),
         );
 
         return response()->json($proposal, 201);
     }
 
+    /**
+     * Governance acts (approve/reject/apply/rollback below) never take the
+     * actor from the request body — gated on permission:decision.approve in
+     * routes/api.php, and the actor is always the verified caller
+     * (`auth.userId`), the same binding DecisionController uses for the
+     * identical reason: a request body is the caller's own claim, and an
+     * audit trail built from a claim rather than a verified identity is not
+     * an audit trail.
+     */
     public function approve(Request $request, string $proposalId): JsonResponse
     {
         $validated = $request->validate([
-            'reviewer' => ['required', 'string'],
             'comment' => ['sometimes', 'string'],
         ]);
 
         $proposal = $this->governance->approve(
             $proposalId,
-            $validated['reviewer'],
+            $this->actorId($request),
             $validated['comment'] ?? '',
         );
 
@@ -96,13 +103,12 @@ final class GraphHealthController extends Controller
     public function reject(Request $request, string $proposalId): JsonResponse
     {
         $validated = $request->validate([
-            'reviewer' => ['required', 'string'],
             'reason' => ['sometimes', 'string'],
         ]);
 
         $proposal = $this->governance->reject(
             $proposalId,
-            $validated['reviewer'],
+            $this->actorId($request),
             $validated['reason'] ?? '',
         );
 
@@ -112,14 +118,13 @@ final class GraphHealthController extends Controller
     public function apply(Request $request, string $proposalId): JsonResponse
     {
         $validated = $request->validate([
-            'applied_by' => ['required', 'string'],
             'before_state' => ['sometimes', 'array'],
             'after_state' => ['sometimes', 'array'],
         ]);
 
         $result = $this->governance->applyApproved(
             $proposalId,
-            $validated['applied_by'],
+            $this->actorId($request),
             $validated['before_state'] ?? [],
             $validated['after_state'] ?? [],
         );
@@ -130,13 +135,12 @@ final class GraphHealthController extends Controller
     public function rollback(Request $request, string $proposalId): JsonResponse
     {
         $validated = $request->validate([
-            'actor' => ['required', 'string'],
             'reason' => ['sometimes', 'string'],
         ]);
 
         $result = $this->governance->rollback(
             $proposalId,
-            $validated['actor'],
+            $this->actorId($request),
             $validated['reason'] ?? '',
         );
 
