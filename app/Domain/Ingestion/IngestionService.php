@@ -449,7 +449,7 @@ final class IngestionService
                         'records' => $records,
                     ],
                     $tenantId,
-                    'K-12',
+                    'EB',
                     "ingestion:{$batch->sourceKey}:{$jobId}",
                 );
             } catch (\Throwable) {

@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\Domain\Graph\Analytics;
 
 use App\Domain\Graph\GraphVocabulary;
+use Illuminate\Support\Facades\Log;
 use Laudis\Neo4j\Contracts\ClientInterface;
+use Throwable;
 
 /**
  * Automated discovery of hidden, missing, indirect, and potential relationships
@@ -42,10 +44,23 @@ final class RelationshipDiscoveryService
         LIMIT \$limit
         CYPHER;
 
-        $result = $this->neo4jClient->run($cypher, [
-            'tenantId' => $tenantId,
-            'limit' => $limit,
-        ]);
+        try {
+            $result = $this->neo4jClient->run($cypher, [
+                'tenantId' => $tenantId,
+                'limit' => $limit,
+            ]);
+        } catch (Throwable $e) {
+            // A configured-but-unreachable Neo4j must not 500 the caller — the
+            // sibling Health epic (Neo4jGraphHealthReader::fetchSnapshot)
+            // already treats this as "unavailable," not an application error.
+            Log::warning('RelationshipDiscoveryService: indirect-relationship discovery failed', [
+                'tenant_id' => $tenantId,
+                'label' => $label,
+                'error' => $e->getMessage(),
+            ]);
+
+            return [];
+        }
 
         $discoveries = [];
         foreach ($result as $record) {
@@ -92,11 +107,21 @@ final class RelationshipDiscoveryService
         LIMIT \$limit
         CYPHER;
 
-        $result = $this->neo4jClient->run($cypher, [
-            'tenantId' => $tenantId,
-            'minCommon' => $minCommonNeighbors,
-            'limit' => $limit,
-        ]);
+        try {
+            $result = $this->neo4jClient->run($cypher, [
+                'tenantId' => $tenantId,
+                'minCommon' => $minCommonNeighbors,
+                'limit' => $limit,
+            ]);
+        } catch (Throwable $e) {
+            Log::warning('RelationshipDiscoveryService: missing-relationship discovery failed', [
+                'tenant_id' => $tenantId,
+                'label' => $label,
+                'error' => $e->getMessage(),
+            ]);
+
+            return [];
+        }
 
         $discoveries = [];
         foreach ($result as $record) {

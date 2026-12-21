@@ -141,7 +141,7 @@ final class EventPublisher
 
             if ($eventId !== null && app()->bound(\App\Domain\Graph\Enrichment\GraphEnrichmentPipelineService::class)) {
                 try {
-                    $domainContext = (string) ($payload['domain_context'] ?? 'K-12');
+                    $domainContext = (string) ($payload['domain_context'] ?? 'EB');
                     app(\App\Domain\Graph\Enrichment\GraphEnrichmentPipelineService::class)->process(
                         'system_activity',
                         [

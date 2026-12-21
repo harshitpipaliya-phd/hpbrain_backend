@@ -756,10 +756,6 @@ Route::prefix('v1')->group(function () {
         Route::get('graph/{tenantId}/summary', [GraphController::class, 'summary']);
         Route::get('graph/{tenantId}/vocabulary', [GraphController::class, 'vocabulary']);
         Route::get('graph/{tenantId}/search', [GraphController::class, 'search']);
-        Route::get('graph/{tenantId}/quarantine', [GraphQuarantineController::class, 'index']);
-        Route::get('graph/{tenantId}/quarantine/{id}', [GraphQuarantineController::class, 'show']);
-        Route::post('graph/{tenantId}/quarantine/{id}/approve', [GraphQuarantineController::class, 'approve'])->middleware('permission:update');
-        Route::post('graph/{tenantId}/quarantine/{id}/reject', [GraphQuarantineController::class, 'reject'])->middleware('permission:update');
 
         // The Signal->Evidence->Case->Hypothesis->Recommendation->Decision
         // trail for one intelligence-chain node — read-side plumbing for
@@ -1406,12 +1402,43 @@ Route::prefix('v1')->group(function () {
             Route::post('temporal/snapshot', [GraphAnalyticsController::class, 'temporalSnapshot']);
             Route::post('recommendations/evaluate', [GraphAnalyticsController::class, 'evaluateRecommendation']);
             Route::post('validate/{product}', [GraphAnalyticsController::class, 'validateProduct']);
+            // Read and propose stay at the group's `permission:read` floor —
+            // viewing a quality dashboard or filing an inert, not-yet-acted-on
+            // proposal is no more sensitive than any other read. Approve,
+            // reject, apply and rollback are governance acts (same category as
+            // DecisionController's decision.approve above) and must not share
+            // a permission every authenticated caller already holds.
             Route::get('health/dashboard', [GraphHealthController::class, 'dashboard']);
             Route::post('health/proposals', [GraphHealthController::class, 'propose']);
-            Route::post('health/proposals/{proposalId}/approve', [GraphHealthController::class, 'approve']);
-            Route::post('health/proposals/{proposalId}/reject', [GraphHealthController::class, 'reject']);
-            Route::post('health/proposals/{proposalId}/apply', [GraphHealthController::class, 'apply']);
-            Route::post('health/proposals/{proposalId}/rollback', [GraphHealthController::class, 'rollback']);
+            Route::post('health/proposals/{proposalId}/approve', [GraphHealthController::class, 'approve'])
+                ->middleware('permission:decision.approve');
+            Route::post('health/proposals/{proposalId}/reject', [GraphHealthController::class, 'reject'])
+                ->middleware('permission:decision.approve');
+            Route::post('health/proposals/{proposalId}/apply', [GraphHealthController::class, 'apply'])
+                ->middleware('permission:decision.approve');
+            Route::post('health/proposals/{proposalId}/rollback', [GraphHealthController::class, 'rollback'])
+                ->middleware('permission:decision.approve');
         });
     });
+});
+
+// ---- Cross-product machine callers (Unified KG Phase 1) -------------------
+//
+// K-12 and G2G review this tenant's Enrichment Engine quarantine queue from
+// their own admin UIs, server-side (never the browser — the shared secret
+// must never reach a tab). `jwt.cross_product` accepts EITHER a normal human
+// access token OR a short-lived service JWT minted by the calling product;
+// either way it sets the exact same `auth.*` attributes the main `jwt`
+// middleware does, so `tenant` and `permission:*` below enforce identically
+// regardless of which kind of caller this is. Deliberately its own top-level
+// group, not nested inside the `jwt`-gated group above — nesting would still
+// run the strict human-only `jwt` check first and reject every service call
+// before this middleware ever got a chance to accept it.
+Route::middleware(['jwt.cross_product', 'tenant', 'permission:read'])->group(function (): void {
+    Route::get('graph/{tenantId}/quarantine', [GraphQuarantineController::class, 'index']);
+    Route::get('graph/{tenantId}/quarantine/{id}', [GraphQuarantineController::class, 'show']);
+    Route::post('graph/{tenantId}/quarantine/{id}/approve', [GraphQuarantineController::class, 'approve'])
+        ->middleware('permission:update');
+    Route::post('graph/{tenantId}/quarantine/{id}/reject', [GraphQuarantineController::class, 'reject'])
+        ->middleware('permission:update');
 });
