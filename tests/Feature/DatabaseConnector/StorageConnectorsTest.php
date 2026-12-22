@@ -322,6 +322,16 @@ final class StorageConnectorsTest extends ConnectorTestCase
         ];
 
         $this->upstream = function (Request $r) use (&$objects, &$fetched) {
+            // Self-Evolving KG: a text-eligible object (handbook.html below)
+            // now also triggers a semantic-match embedding call against
+            // Gemini for its extracted entity — a different host entirely,
+            // not an S3 GetObject, so it must not be counted in $fetched
+            // (which this test uses specifically to assert exactly which S3
+            // objects were fetched).
+            if (parse_url($r->url(), PHP_URL_HOST) === 'generativelanguage.googleapis.com') {
+                return Http::response(['embedding' => ['values' => [0.0]]], 200);
+            }
+
             $path = parse_url($r->url(), PHP_URL_PATH) ?: '';
             if ($path === '/acme-docs') {
                 return Http::response($this->listXml($objects), 200);
@@ -336,7 +346,12 @@ final class StorageConnectorsTest extends ConnectorTestCase
         $this->assertSame('success', $c['last_sync_status']);
         $this->assertSame(3, (int) $c['record_count']);
         // Only handbook.html was fetched with GetObject; PDF & >2MB txt were metadata-only!
-        $this->assertSame(['/acme-docs/docs/handbook.html'], $fetched);
+        // It appears twice: commit()'s own pass, then a second full read by
+        // StorageConnectorService::enrichBatch() (Self-Evolving KG) — per
+        // IngestionBatch's own docblock, a stream-backed batch's rows() may
+        // legitimately be called more than once, each call re-reading the
+        // source; this is that accepted cost made concrete, not a bug.
+        $this->assertSame(['/acme-docs/docs/handbook.html', '/acme-docs/docs/handbook.html'], $fetched);
 
         $recs = $this->records(self::TENANT_A, 's3_%');
         $this->assertCount(3, $recs);
@@ -354,7 +369,7 @@ final class StorageConnectorsTest extends ConnectorTestCase
         // Third sync with changed ETag on handbook.html re-fetches and upserts without duplicates
         $objects[0]['etag'] = 'etag1-v2';
         $this->api('POST', "storage-connections/{$id}/sync")->assertStatus(202);
-        $this->assertSame(['/acme-docs/docs/handbook.html'], $fetched);
+        $this->assertSame(['/acme-docs/docs/handbook.html', '/acme-docs/docs/handbook.html'], $fetched);
         $this->assertCount(3, $this->records(self::TENANT_A, 's3_%'));
     }
 

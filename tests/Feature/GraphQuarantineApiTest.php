@@ -30,9 +30,11 @@ final class GraphQuarantineApiTest extends TestCase
             $table->string('external_id', 128);
             $table->text('entity_name');
             $table->json('entity_attributes');
+            $table->decimal('confidence', 5, 4)->nullable();
             $table->json('candidates');
             $table->json('provenance');
             $table->string('status', 24)->default('pending');
+            $table->string('quarantine_reason', 40)->nullable()->default('ambiguous_match');
             $table->string('reviewed_by', 36)->nullable();
             $table->timestamp('reviewed_at')->nullable();
             $table->text('review_notes')->nullable();

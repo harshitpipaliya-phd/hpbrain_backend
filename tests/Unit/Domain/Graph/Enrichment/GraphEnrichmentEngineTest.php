@@ -70,11 +70,20 @@ final class GraphEnrichmentEngineTest extends TestCase
             ],
         ], 'tenant-g2g', 'G2G');
 
-        $this->assertSame(2, $result->entitiesCreated);
+        // 1, not 2: the Policy document itself has no attributes beyond the
+        // always-injected domain_context and only the fallback content
+        // snippet as evidence, so it now scores below
+        // GraphEnrichmentEngine::REVIEW_CONFIDENCE_THRESHOLD and is
+        // quarantined for review instead of auto-created — the Self-Evolving
+        // KG validation-status fix, not a regression. The Capability
+        // mention has a real 'priority' attribute, clears the threshold,
+        // and is still created as before.
+        $this->assertSame(1, $result->entitiesCreated);
         $this->assertSame(0, $result->rejectedCount);
+        $this->assertSame(1, $result->quarantinedCount);
 
         $snapshot = $engine->snapshot('tenant-g2g');
-        $this->assertArrayHasKey('Policy:doc-g2g-77', $snapshot['nodes']);
+        $this->assertArrayNotHasKey('Policy:doc-g2g-77', $snapshot['nodes'], 'quarantined entities must not reach the in-memory graph');
         $this->assertArrayHasKey('Capability:cap-dpi-1', $snapshot['nodes']);
     }
 

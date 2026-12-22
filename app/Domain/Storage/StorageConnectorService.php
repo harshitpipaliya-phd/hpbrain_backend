@@ -6,6 +6,7 @@ namespace App\Domain\Storage;
 
 use App\Domain\DatabaseConnector\ConnectorException;
 use App\Domain\DatabaseConnector\NetworkGuard;
+use App\Domain\Graph\Enrichment\GraphEnrichmentPipelineService;
 use App\Domain\Ingestion\IngestionBatch;
 use App\Domain\Ingestion\IngestionService;
 use App\Domain\Ingestion\Sources\LocalFsSource;
@@ -28,6 +29,7 @@ final class StorageConnectorService
         private readonly StorageConnectionRepository $connections,
         private readonly LocalFsGuard $fsGuard,
         private readonly IngestionService $ingestion,
+        private readonly GraphEnrichmentPipelineService $enrichment,
     ) {
     }
 
@@ -187,7 +189,18 @@ final class StorageConnectorService
             $since = $this->openState($row);
             $batch = $source->fetch($since);
             $read = $batch->count();
+            // Primary sync commits first; enrichment is a best-effort side
+            // effect, never the other way round. Note: for a stream-backed
+            // batch (S3/LocalFs, per IngestionBatch's own docblock, "every
+            // call to rows() opens a new stream"), this is a SECOND full
+            // read of the source — e.g. a second real S3 GetObject per
+            // text-eligible file. IngestionBatch's docblock already frames
+            // multiple reads as a legitimate, accepted pattern in this
+            // codebase ("the committer reads every row, and a retry reads
+            // them all again"), not a correctness bug — but it is a real,
+            // doubled cost worth knowing about, not a free side effect.
             $out = ['read' => $read] + $this->commit($row, $batch, $actor);
+            $this->enrichBatch($tenantId, $service, $batch);
             $clean = $out['errors'] === 0;
             $notes = $source->notes();
 
@@ -238,6 +251,50 @@ final class StorageConnectorService
         }
 
         return $out;
+    }
+
+    /**
+     * Self-Evolving KG — S3 and LocalFs share one row shape (object_key/
+     * file_path, name, extension, mime_type, size, last_modified), so one
+     * mapper covers both. `text` is only populated for text-like files
+     * under 2MB (S3Source/LocalFsSource's own eligibility rule) — a binary
+     * file (the bulk of real storage traffic) arrives with empty content,
+     * which GraphEnrichmentEngine's confidence gate correctly routes to
+     * `low_confidence` review rather than silently auto-accepting a file
+     * nobody has actually read. Same try/catch-swallow resilience already
+     * used at IngestionService::commit()/EventPublisher::handle() — a
+     * KG-side failure must never break the real storage sync.
+     */
+    private function enrichBatch(string $tenantId, string $service, IngestionBatch $batch): void
+    {
+        foreach ($batch->rows() as $row) {
+            try {
+                $sourceRef = (string) ($row['object_key'] ?? $row['file_path'] ?? '');
+                if ($sourceRef === '') {
+                    continue;
+                }
+
+                $this->enrichment->process(
+                    sourceType: 'document',
+                    payload: [
+                        'document_id' => $sourceRef,
+                        'title' => (string) ($row['name'] ?? $sourceRef),
+                        'content' => (string) ($row['text'] ?? ''),
+                        'document_type' => (string) ($row['mime_type'] ?? 'KnowledgeAsset'),
+                        'extracted_at' => isset($row['last_modified']) ? (string) $row['last_modified'] : gmdate('c'),
+                    ],
+                    tenant: $tenantId,
+                    domainContext: 'EB',
+                    dedupKey: "storage:{$service}:{$sourceRef}",
+                );
+            } catch (\Throwable $e) {
+                Log::warning('storage_connector.enrichment_failed', [
+                    'tenant' => $tenantId,
+                    'service' => $service,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
     }
 
     /** @param array<string, mixed> $row @return array<string, mixed> */

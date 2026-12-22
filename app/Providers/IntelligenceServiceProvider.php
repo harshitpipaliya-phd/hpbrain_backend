@@ -90,6 +90,8 @@ final class IntelligenceServiceProvider extends ServiceProvider
         $this->app->scoped(\App\Domain\Graph\Enrichment\GraphEnrichmentEngine::class, function ($app) {
             return new \App\Domain\Graph\Enrichment\GraphEnrichmentEngine(
                 quarantineRepository: $app->make(\App\Domain\Graph\Enrichment\QuarantineRepository::class),
+                graphLookup: $app->make(\App\Domain\Graph\Enrichment\EnrichmentGraphLookup::class),
+                semanticMatcher: $app->make(\App\Domain\Graph\Enrichment\SemanticEntityMatcher::class),
             );
         });
 
