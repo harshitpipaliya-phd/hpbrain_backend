@@ -49,6 +49,7 @@ use App\Http\Controllers\Api\FormController;
 use App\Http\Controllers\Api\GraphAnalyticsController;
 use App\Http\Controllers\Api\GraphHealthController;
 use App\Http\Controllers\Api\GraphController;
+use App\Http\Controllers\Api\GraphIngestController;
 use App\Http\Controllers\Api\GraphQuarantineController;
 use App\Http\Controllers\Api\HypothesisController;
 use App\Http\Controllers\Api\ImportController;
@@ -1420,25 +1421,46 @@ Route::prefix('v1')->group(function () {
                 ->middleware('permission:decision.approve');
         });
     });
-});
 
-// ---- Cross-product machine callers (Unified KG Phase 1) -------------------
-//
-// K-12 and G2G review this tenant's Enrichment Engine quarantine queue from
-// their own admin UIs, server-side (never the browser — the shared secret
-// must never reach a tab). `jwt.cross_product` accepts EITHER a normal human
-// access token OR a short-lived service JWT minted by the calling product;
-// either way it sets the exact same `auth.*` attributes the main `jwt`
-// middleware does, so `tenant` and `permission:*` below enforce identically
-// regardless of which kind of caller this is. Deliberately its own top-level
-// group, not nested inside the `jwt`-gated group above — nesting would still
-// run the strict human-only `jwt` check first and reject every service call
-// before this middleware ever got a chance to accept it.
-Route::middleware(['jwt.cross_product', 'tenant', 'permission:read'])->group(function (): void {
-    Route::get('graph/{tenantId}/quarantine', [GraphQuarantineController::class, 'index']);
-    Route::get('graph/{tenantId}/quarantine/{id}', [GraphQuarantineController::class, 'show']);
-    Route::post('graph/{tenantId}/quarantine/{id}/approve', [GraphQuarantineController::class, 'approve'])
-        ->middleware('permission:update');
-    Route::post('graph/{tenantId}/quarantine/{id}/reject', [GraphQuarantineController::class, 'reject'])
-        ->middleware('permission:update');
+    // ---- Cross-product machine callers (Unified KG Phase 1) ---------------
+    //
+    // K-12 and G2G review this tenant's Enrichment Engine quarantine queue
+    // from their own admin UIs, server-side (never the browser — the shared
+    // secret must never reach a tab). `jwt.cross_product` accepts EITHER a
+    // normal human access token OR a short-lived service JWT minted by the
+    // calling product; either way it sets the exact same `auth.*`
+    // attributes the main `jwt` middleware does, so `tenant` and
+    // `permission:*` below enforce identically regardless of which kind of
+    // caller this is. Deliberately its own group (not nested inside the
+    // `jwt`-gated group above, which would run the strict human-only `jwt`
+    // check first and reject every service call before this middleware
+    // ever got a chance to accept it) but INSIDE this `v1` prefix group —
+    // every client (lms_k12's and g2gv0's graphEnrichmentClient.ts, this
+    // middleware's own docblock) calls `/api/v1/graph/...`; this group had
+    // drifted outside the `v1` prefix (registered at bare `/api/graph/...`)
+    // since it was first added, undetected because nothing had exercised it
+    // against a real HTTP call end-to-end yet — found and fixed while
+    // adding the ingest routes below, which share this same group.
+    Route::middleware(['jwt.cross_product', 'tenant', 'permission:read'])->group(function (): void {
+        Route::get('graph/{tenantId}/quarantine', [GraphQuarantineController::class, 'index']);
+        Route::get('graph/{tenantId}/quarantine/{id}', [GraphQuarantineController::class, 'show']);
+        Route::post('graph/{tenantId}/quarantine/{id}/approve', [GraphQuarantineController::class, 'approve'])
+            ->middleware('permission:update');
+        Route::post('graph/{tenantId}/quarantine/{id}/reject', [GraphQuarantineController::class, 'reject'])
+            ->middleware('permission:update');
+
+        // Self-Evolving KG — the ingestion half of this bridge. K-12/G2G
+        // push a single document/connector payload per call from a
+        // scheduled artisan command (never a browser); `permission:update`
+        // is reused rather than granting Role::SERVICE a new CREATE
+        // permission, same reasoning as approve/reject above.
+        // GraphIngestController itself re-checks that the body's declared
+        // source_product matches who actually authenticated.
+        Route::post('graph/{tenantId}/ingest/document', [GraphIngestController::class, 'document'])
+            ->middleware('permission:update');
+        Route::post('graph/{tenantId}/ingest/connector', [GraphIngestController::class, 'connector'])
+            ->middleware('permission:update');
+        Route::post('graph/{tenantId}/ingest/activity', [GraphIngestController::class, 'activity'])
+            ->middleware('permission:update');
+    });
 });

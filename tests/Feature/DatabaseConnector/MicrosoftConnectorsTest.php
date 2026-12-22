@@ -1321,7 +1321,12 @@ final class MicrosoftConnectorsTest extends ConnectorTestCase
 
         foreach ($this->recordedPaths() as $u) {
             $host = (string) parse_url($u, PHP_URL_HOST);
-            $this->assertContains($host, ['login.microsoftonline.com', 'graph.microsoft.com'], $u);
+            // generativelanguage.googleapis.com: Self-Evolving KG's semantic-
+            // match embedding call for newly-extracted document entities —
+            // sends only a title/filename string, never file content, and
+            // is the one other host this sync is now intentionally allowed
+            // to reach (see MicrosoftService::enrichBatch()).
+            $this->assertContains($host, ['login.microsoftonline.com', 'graph.microsoft.com', 'generativelanguage.googleapis.com'], $u);
             $this->assertStringNotContainsString('rt-SECRET', $u);
             $this->assertStringNotContainsString('csecret-value', $u);
         }

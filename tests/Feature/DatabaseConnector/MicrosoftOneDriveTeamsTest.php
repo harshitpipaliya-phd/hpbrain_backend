@@ -572,7 +572,10 @@ final class MicrosoftOneDriveTeamsTest extends ConnectorTestCase
         $this->api('POST', 'microsoft/onedrive/sync')->assertStatus(202);
 
         foreach (Http::recorded() as [$req]) {
-            $this->assertContains(parse_url($req->url(), PHP_URL_HOST), ['login.microsoftonline.com', 'graph.microsoft.com']);
+            // generativelanguage.googleapis.com: Self-Evolving KG's semantic-
+            // match embedding call (title/filename only, never file
+            // content) — see MicrosoftService::enrichBatch().
+            $this->assertContains(parse_url($req->url(), PHP_URL_HOST), ['login.microsoftonline.com', 'graph.microsoft.com', 'generativelanguage.googleapis.com']);
             $this->assertStringNotContainsString('rt-SECRET', $req->url());
         }
     }

@@ -57,7 +57,15 @@ final class GraphEnrichmentPipelineIntegrationTest extends TestCase
         $this->assertNotNull($conn);
         $this->assertNotNull($doc);
         $this->assertNotNull($act);
-        $this->assertSame(5, DB::table('hpbrain_kg_graph_outbox')->where('tenant_id', 'tenant-k12')->count());
+        // 4, not 5: 'doc-k12-1' has no summary/tags/author and empty
+        // completeness beyond the always-injected domain_context — it
+        // scores below GraphEnrichmentEngine::REVIEW_CONFIDENCE_THRESHOLD
+        // and is now correctly quarantined for review (quarantineRepository
+        // is null in makeService() below, so quarantining just skips the
+        // outbox write here, no DB write attempted) rather than silently
+        // auto-accepted. This is the intended Self-Evolving KG behavior
+        // change, not a regression.
+        $this->assertSame(4, DB::table('hpbrain_kg_graph_outbox')->where('tenant_id', 'tenant-k12')->count());
     }
 
     public function test_g2g_pipelines_enrich_outbox_with_tenant_isolation(): void
@@ -88,7 +96,12 @@ final class GraphEnrichmentPipelineIntegrationTest extends TestCase
             ],
         ], 'tenant-g2g', 'G2G', 'act-g2g-1');
 
-        $this->assertSame(4, DB::table('hpbrain_kg_graph_outbox')->where('tenant_id', 'tenant-g2g')->count());
+        // 2, not 4: 'reg-1' (the regulation document itself) AND its
+        // 'init-1' mention both have no attributes beyond domain_context
+        // and no non-fallback evidence, so both now score below the
+        // review threshold and are quarantined instead of auto-accepted —
+        // same intended behavior change as the K12 test above.
+        $this->assertSame(2, DB::table('hpbrain_kg_graph_outbox')->where('tenant_id', 'tenant-g2g')->count());
         $this->assertSame(0, DB::table('hpbrain_kg_graph_outbox')->where('tenant_id', 'tenant-k12')->count());
     }
 
@@ -107,7 +120,17 @@ final class GraphEnrichmentPipelineIntegrationTest extends TestCase
         $duplicate = $service->process('connector', $payload, 'tenant-eb', 'EB', 'eb-erp-1');
 
         $this->assertNotNull($first);
-        $this->assertNull($duplicate);
+        $this->assertFalse($first['deduped']);
+        // A retried/identical payload now returns {deduped: true, ...}
+        // instead of null — the Self-Evolving KG ingestion fix needed a
+        // caller (the new cross-product ingest endpoint) to be able to
+        // tell "nothing to do" (empty payload, still null) from "already
+        // done" (this), which plain null couldn't distinguish. No existing
+        // caller branched on null specifically meaning "deduped" before
+        // this change, so this is a safe, additive contract change.
+        $this->assertNotNull($duplicate);
+        $this->assertTrue($duplicate['deduped']);
+        $this->assertNull($duplicate['enrichment']);
 
         $service->process('document', [
             'document_id' => 'sop-1',
@@ -123,7 +146,10 @@ final class GraphEnrichmentPipelineIntegrationTest extends TestCase
             ],
         ], 'tenant-eb', 'EB', 'act-eb-1');
 
-        $this->assertSame(3, DB::table('hpbrain_kg_graph_outbox')->where('tenant_id', 'tenant-eb')->count());
+        // 2, not 3: 'sop-1' has no content/summary/tags/author at all, so
+        // it now scores below the review threshold and is quarantined
+        // instead of auto-accepted — same intended behavior change.
+        $this->assertSame(2, DB::table('hpbrain_kg_graph_outbox')->where('tenant_id', 'tenant-eb')->count());
     }
 
     private function makeService(): GraphEnrichmentPipelineService

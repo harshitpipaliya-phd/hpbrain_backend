@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Domain\Microsoft;
 
+use App\Domain\Graph\Enrichment\GraphEnrichmentPipelineService;
+use App\Domain\Ingestion\IngestionBatch;
 use App\Domain\Ingestion\IngestionService;
 use App\Domain\Ingestion\Sources\OneDriveSource;
 use App\Domain\Ingestion\Sources\OutlookSource;
@@ -32,6 +34,7 @@ final class MicrosoftService
         private readonly MicrosoftConnectionRepository $connections,
         private readonly MicrosoftSettingsRepository $settings,
         private readonly IngestionService $ingestion,
+        private readonly GraphEnrichmentPipelineService $enrichment,
     ) {
     }
 
@@ -509,6 +512,13 @@ final class MicrosoftService
                 $batch = $source->fetch($this->openState($row));
                 $preview = $this->ingestion->preview($batch, $actor, $fieldMap);
                 $res = $this->ingestion->commit((string) $preview['job']['id'], $batch, $fieldMap, $actor);
+                // Primary sync commits first; enrichment is a best-effort
+                // side effect. Note: Graph sources are stream-backed, so
+                // this is a second full read of the batch (a second real
+                // Graph API call per item) — see StorageConnectorService::
+                // run()'s identical note for why that's an accepted,
+                // pre-existing IngestionBatch trade-off, not new here.
+                $this->enrichBatch($tenantId, $service, $batch);
 
                 return ['read' => $batch->count(), 'res' => $res, 'source' => $source];
             });
@@ -571,6 +581,54 @@ final class MicrosoftService
         }
 
         return $out;
+    }
+
+    /**
+     * Self-Evolving KG — SharePoint/OneDrive, Teams, and Outlook rows differ
+     * in which field carries the title/sender, so this reads defensively
+     * across all three shapes rather than branching on $service. `text` is
+     * only populated for eligible content (SharePoint: text-like files
+     * under 2MB only, binary/Office/PDF get metadata only; Teams/Outlook:
+     * always, clipped to ~4000 chars) — a metadata-only row correctly scores
+     * low_confidence in GraphEnrichmentEngine rather than auto-accepting an
+     * unread file. Same try/catch-swallow resilience as
+     * StorageConnectorService::enrichBatch() — a KG-side failure must never
+     * break the real Microsoft 365 sync.
+     */
+    private function enrichBatch(string $tenantId, string $service, IngestionBatch $batch): void
+    {
+        foreach ($batch->rows() as $row) {
+            try {
+                $sourceRef = (string) ($row['_src_key'] ?? '');
+                if ($sourceRef === '') {
+                    continue;
+                }
+
+                $title = (string) ($row['name'] ?? $row['subject'] ?? $sourceRef);
+                $author = $row['sender'] ?? null;
+
+                $this->enrichment->process(
+                    sourceType: 'document',
+                    payload: array_filter([
+                        'document_id' => $sourceRef,
+                        'title' => $title,
+                        'content' => (string) ($row['text'] ?? ''),
+                        'document_type' => (string) ($row['mime_type'] ?? $row['kind'] ?? 'KnowledgeAsset'),
+                        'author' => $author,
+                        'extracted_at' => (string) ($row['modified_time'] ?? $row['created_at'] ?? $row['occurred_at'] ?? gmdate('c')),
+                    ], static fn ($v) => $v !== null),
+                    tenant: $tenantId,
+                    domainContext: 'EB',
+                    dedupKey: "microsoft:{$service}:{$sourceRef}",
+                );
+            } catch (\Throwable $e) {
+                Log::warning('microsoft.enrichment_failed', [
+                    'tenant' => $tenantId,
+                    'service' => $service,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
     }
 
     /** @param array<int, string> $keys how many of these natural keys are already stored (removals Graph reported) */

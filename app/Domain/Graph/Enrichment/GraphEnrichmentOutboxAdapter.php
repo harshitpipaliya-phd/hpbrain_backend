@@ -57,6 +57,14 @@ final class GraphEnrichmentOutboxAdapter
                     'confidence' => $node['confidence'] ?? 0.0,
                     'provenance' => $node['provenance'] ?? [],
                     'domain_context' => $result->domainContext,
+                    // Cached once at creation (SemanticEntityMatcher's
+                    // embed() of this node's name) so future resolutions
+                    // against it never re-embed an existing node — only the
+                    // incoming candidate is ever embedded. null for nodes
+                    // created before this existed, or when the embed call
+                    // itself failed; EnrichmentGraphLookup already treats a
+                    // missing/empty vector as "no semantic signal available".
+                    'embedding' => $node['embedding'] ?? null,
                 ]);
                 $nodesEnqueued++;
             }
