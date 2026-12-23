@@ -295,24 +295,43 @@ final class Neo4jGraphAdapterTest extends TestCase
 
     /* ══════════════════════════════════════════════════════════ overview ══ */
 
-    public function test_overview_with_no_organization_node_returns_an_empty_graph_not_an_error(): void
+    /**
+     * 2026-12-23: requiring an Organization root used to make overview() report
+     * populated:false whenever a tenant had none — even one with thousands of
+     * already-synced Signal/Evidence/Case nodes, since EB's org-chart write
+     * pipeline (Organization/Department/Person/Student) has never run for any
+     * tenant. overview() now falls back to a rootless snapshot of whatever
+     * intelligence-family data the tenant genuinely has, and only reports
+     * populated:false when there is truly nothing for that tenant at all.
+     */
+    public function test_overview_with_no_organization_and_no_intelligence_data_returns_an_empty_graph_not_an_error(): void
     {
         /** @var ClientInterface&MockInterface $client */
         $client = Mockery::mock(ClientInterface::class);
+
         $client->shouldReceive('run')
             ->once()
             ->with(
-                Mockery::on(fn (string $cypher): bool => str_contains($cypher, '{tenantId: $tenant}')),
+                Mockery::on(fn (string $cypher): bool => str_contains($cypher, 'MATCH (org:Organization {tenantId: $tenant})')),
                 Mockery::any(),
             )
             ->andReturn($this->summarizedResult([]));
-        // No Organization node anywhere in the graph either — 'populated' tells
-        // the caller this tenant's graph was never seeded, not merely empty.
+
+        // One capped query per intelligence-family label — every one comes back empty.
+        $client->shouldReceive('run')
+            ->with(
+                Mockery::on(fn (string $cypher): bool => str_contains($cypher, 'WHERE $label IN labels(n)') && str_contains($cypher, 'RETURN n LIMIT')),
+                Mockery::any(),
+            )
+            ->andReturn($this->summarizedResult([]));
+
+        // Nothing in any intelligence label either — final check for ANY node
+        // on this tenant before calling it genuinely unpopulated.
         $client->shouldReceive('run')
             ->once()
             ->with(
-                Mockery::on(fn (string $cypher): bool => $cypher === 'MATCH (org:Organization) RETURN org LIMIT 1'),
-                [],
+                Mockery::on(fn (string $cypher): bool => $cypher === 'MATCH (n {tenantId: $tenant}) RETURN n LIMIT 1'),
+                Mockery::any(),
             )
             ->andReturn($this->summarizedResult([]));
 
@@ -324,36 +343,57 @@ final class Neo4jGraphAdapterTest extends TestCase
         self::assertFalse($result['populated']);
     }
 
-    public function test_overview_with_no_organization_for_this_tenant_but_others_exist_is_populated(): void
+    public function test_overview_with_no_organization_for_this_tenant_but_intelligence_data_exists_is_populated(): void
     {
-        // Distinguishes "this tenant has none yet" from "nobody has ever
-        // written an Organization to this graph" — only the latter should
-        // read as "not synced" to the Explorer.
+        // Distinguishes "this tenant's org-chart was never synced" from "this
+        // tenant's graph is genuinely empty" — only the latter should read as
+        // unpopulated. A tenant can be fully absent from Organization/
+        // Department/Person/Student and still have a rich, real intelligence
+        // graph (Signal/Evidence/Case/...), which the Explorer should show.
         /** @var ClientInterface&MockInterface $client */
         $client = Mockery::mock(ClientInterface::class);
+
         $client->shouldReceive('run')
             ->once()
             ->with(
-                Mockery::on(fn (string $cypher): bool => str_contains($cypher, '{tenantId: $tenant}')),
+                Mockery::on(fn (string $cypher): bool => str_contains($cypher, 'MATCH (org:Organization {tenantId: $tenant})')),
                 Mockery::any(),
             )
             ->andReturn($this->summarizedResult([]));
+
+        $signal = $this->node(1, ['Signal'], ['id' => 'sig-1']);
+
+        $client->shouldReceive('run')
+            ->with(
+                Mockery::on(fn (string $cypher): bool => str_contains($cypher, 'WHERE $label IN labels(n)') && str_contains($cypher, 'RETURN n LIMIT')),
+                Mockery::on(fn (array $params): bool => $params['label'] === 'Signal'),
+            )
+            ->andReturn($this->summarizedResult([['n' => $signal]]));
+
+        $client->shouldReceive('run')
+            ->with(
+                Mockery::on(fn (string $cypher): bool => str_contains($cypher, 'WHERE $label IN labels(n)') && str_contains($cypher, 'RETURN n LIMIT')),
+                Mockery::on(fn (array $params): bool => $params['label'] !== 'Signal'),
+            )
+            ->andReturn($this->summarizedResult([]));
+
+        // $keys is non-empty (the Signal above), so the edge query runs too —
+        // no relationships for this minimal fixture.
         $client->shouldReceive('run')
             ->once()
             ->with(
-                Mockery::on(fn (string $cypher): bool => $cypher === 'MATCH (org:Organization) RETURN org LIMIT 1'),
-                [],
+                Mockery::on(fn (string $cypher): bool => str_contains($cypher, '-[r]->(b')),
+                Mockery::any(),
             )
-            // The adapter only checks this result set's emptiness here — it
-            // never dereferences a node — so a non-empty scalar row is enough
-            // and avoids mocking Node, which is final.
-            ->andReturn($this->summarizedResult([['org' => 'present']]));
+            ->andReturn($this->summarizedResult([]));
 
         $adapter = new Neo4jGraphAdapter($client);
         $result = $adapter->overview('tenant-7');
 
         self::assertNull($result['root']);
         self::assertTrue($result['populated']);
+        self::assertSame(1, $result['nodeCount']);
+        self::assertSame('Signal', $result['nodes'][0]['label']);
     }
 
     /* ══════════════════════════════════════════════════════════════ path ══ */
