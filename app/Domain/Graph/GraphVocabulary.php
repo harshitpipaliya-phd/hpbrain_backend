@@ -54,6 +54,33 @@ final class GraphVocabulary
         'Standard'       => self::FAMILY_ACADEMIC,
         'Subject'        => self::FAMILY_ACADEMIC,
         'Dataset'        => self::FAMILY_ACADEMIC,
+        // Self-Evolving KG relationship-ingest (2026-12-22): a K-12/G2G
+        // concept/competency, resolved by (label, external id) only — EB
+        // never minted one of these before this endpoint existed, and the
+        // entity-resolution path's domain_context filter means a K-12
+        // Concept and a G2G one are never matched against each other.
+        'Concept'        => self::FAMILY_ACADEMIC,
+
+        // Self-Evolving KG relationship-ingest, G2G compatibility fix
+        // (2026-12-22) — a G2G job role / competency, from
+        // CompetencyRelationshipDiscoveryEngine (hp_erp), pushed in via the
+        // same relationship-ingest endpoint as K-12's Concept above.
+        // DELIBERATELY NOT mapped onto an existing label:
+        //   - NOT 'Capability' (has_capability/holds_capability below) —
+        //     that label is EB's OWN already-confirmed SQL source of record
+        //     (hpbrain_capability_assignments/hpbrain_capabilities), a
+        //     different claim than "G2G's graph discovered an unreviewed
+        //     candidate requirement."
+        //   - NOT 'Role' (assigned_role below) — that label is an
+        //     access/permission role (hpbrain_person_roles), an entirely
+        //     different real-world concept from an organizational job role.
+        // Mapping onto either would conflate two different claims; kept as
+        // its own label instead, same family as the Capability/CapabilityTask
+        // entries this most resembles in spirit (G2G/competency-shaped
+        // cross-product intelligence), not a new RELATIONSHIP_FAMILIES
+        // value (that ripples into the UI's own filter chips).
+        'JobRole'        => self::FAMILY_INTELLIGENCE,
+        'Competency'     => self::FAMILY_INTELLIGENCE,
         'Signal'         => self::FAMILY_INTELLIGENCE,
         'Evidence'       => self::FAMILY_INTELLIGENCE,
         'Case'           => self::FAMILY_INTELLIGENCE,
@@ -286,6 +313,47 @@ final class GraphVocabulary
             'changed by',
             'intelligence',
             'hpbrain_audit_logs.actor_id, latest row for this Decision only — Organization/Department/Person/Capability\'s audit() endpoints are read-only displays over rows nothing writes in normal operation, so this edge is not extended to those labels.',
+        ],
+        'requires' => [
+            'requires',
+            'academic',
+            'Self-Evolving KG relationship-ingest (POST /graph/{tenantId}/ingest/relationship): K-12\'s PalRelationshipDiscoveryEngine proposed this prerequisite edge between two Concepts and K-12\'s own validator cleared it before it was pushed here — only ever written to Neo4j once a human has separately approved the resulting relationship_recommendations row through THIS app\'s own review endpoint, never on ingest alone.',
+        ],
+
+        // Same ingest path as 'requires' above, found missing from this
+        // vocabulary only by a real live push of a real K-12 candidate
+        // (2026-12-22) — pal_concept_relations.relation_type has carried
+        // 'cross_curricular' since this column's own migration, as a
+        // peer of 'requires' (both validated identically by K-12's own
+        // RelationWriter::create()), not a K-12-only addition on top of it.
+        'cross_curricular' => [
+            'related to',
+            'academic',
+            'Self-Evolving KG relationship-ingest (POST /graph/{tenantId}/ingest/relationship): K-12\'s PalRelationshipDiscoveryEngine found two Concepts share common neighbours with no prerequisite direction inferable between them — an undirected "related" edge, as distinct from \'requires\' as G2G\'s SUGGESTED_SUCCESSION_LINK is from REQUIRES_COMPETENCY, pending the same human review as any other relationship_recommendations row.',
+        ],
+
+        // Self-Evolving KG relationship-ingest, G2G compatibility fix
+        // (2026-12-22). BOTH kept UPPERCASE and VERBATIM from G2G's own
+        // CompetencyRelationshipDiscoveryEngine/GraphSchema naming —
+        // deliberately NOT translated into this file's usual lowercase
+        // snake_case, and deliberately NOT folded into 'requires' above.
+        // A job role's competency requirement and a curriculum concept
+        // prerequisite are different real-world relationships proposed by
+        // different products' own discovery engines over different graphs;
+        // collapsing them onto one type would misattribute direction and
+        // evidence across products the moment a reviewer looked at either
+        // one's history. Preserving the source vocabulary exactly is also
+        // what lets a reader immediately tell a G2G-origin row apart from a
+        // K-12-origin one without having to check `source_product` first.
+        'REQUIRES_COMPETENCY' => [
+            'requires competency',
+            'intelligence',
+            'G2G CompetencyRelationshipDiscoveryEngine (jobrole_task_bridge / course_development_bridge bridges), where GraphSchema::knowsRelationship() already declares this type real on G2G\'s own graph — an AI-discovered candidate, pending THIS app\'s own review, not yet a confirmed JobRole/Competency assignment either side.',
+        ],
+        'SUGGESTED_SUCCESSION_LINK' => [
+            'suggested succession link',
+            'intelligence',
+            'G2G CompetencyRelationshipDiscoveryEngine::discoverMissingSuccessionLinks() — explicitly NOT a GraphSchema::knowsRelationship() type on G2G\'s own graph either (that engine\'s own comment: "this is a SUGGESTED link the schema does not declare today"). Declared known HERE, specifically so a human reviewer in this app can see and evaluate it as cross-product evidence; this does not make it a confirmed edge on G2G\'s own graph, where the identical schema gate still correctly refuses to ever write it — the two products are allowed to reach different conclusions about the same candidate.',
         ],
     ];
 

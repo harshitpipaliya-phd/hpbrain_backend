@@ -50,6 +50,8 @@ use App\Http\Controllers\Api\GraphAnalyticsController;
 use App\Http\Controllers\Api\GraphHealthController;
 use App\Http\Controllers\Api\GraphController;
 use App\Http\Controllers\Api\GraphIngestController;
+use App\Http\Controllers\Api\RelationshipRecommendationController;
+use App\Http\Controllers\Api\GraphIntelligenceController;
 use App\Http\Controllers\Api\GraphQuarantineController;
 use App\Http\Controllers\Api\HypothesisController;
 use App\Http\Controllers\Api\ImportController;
@@ -1462,5 +1464,56 @@ Route::prefix('v1')->group(function () {
             ->middleware('permission:update');
         Route::post('graph/{tenantId}/ingest/activity', [GraphIngestController::class, 'activity'])
             ->middleware('permission:update');
+        // Self-Evolving KG relationship-ingest — same reasoning as
+        // ingest/document above, plus the human review surface (approve/
+        // reject/rollback) a real reviewer token — not a service token —
+        // uses, same split as quarantine/{id}/approve above.
+        Route::post('graph/{tenantId}/ingest/relationship', [GraphIngestController::class, 'relationship'])
+            ->middleware('permission:update');
+        Route::get('graph/{tenantId}/relationship-recommendations', [RelationshipRecommendationController::class, 'index']);
+        Route::get('graph/{tenantId}/relationship-recommendations/{id}', [RelationshipRecommendationController::class, 'show']);
+        Route::post('graph/{tenantId}/relationship-recommendations/{id}/approve', [RelationshipRecommendationController::class, 'approve'])
+            ->middleware('permission:update');
+        Route::post('graph/{tenantId}/relationship-recommendations/{id}/reject', [RelationshipRecommendationController::class, 'reject'])
+            ->middleware('permission:update');
+        Route::post('graph/{tenantId}/relationship-recommendations/{id}/rollback', [RelationshipRecommendationController::class, 'rollback'])
+            ->middleware('permission:update');
+    });
+
+    // ---- Universal Graph Intelligence API (EB slice) -----------------------
+    //
+    // One contract, 5 capabilities (graph.search, graph.traverse,
+    // entity.resolve, evidence.retrieve, recommend), each a thin wrapper over
+    // an EXISTING engine (GraphQueryPort, the Enrichment Engine's
+    // EntityResolver/ConfidenceScorer, EvidenceRepository, RecommendVerb) — no
+    // new graph logic lives in GraphIntelligenceController itself. K-12's and
+    // G2G's own MCP tools call these routes directly over the SAME
+    // `jwt.cross_product` mechanism the quarantine/ingest bridge above
+    // already authenticates with. A separate group, not nested inside the
+    // one above: this slice must not be affected by, or affect, changes to
+    // quarantine/ingest, and it must never touch the `graph/{tenantId}/*` GET
+    // routes above (EB's own SPA, bare-JSON ADR-007 contract) or the
+    // quarantine/ingest group itself. EB stays REST-only for this feature —
+    // no MCP server lives in this repo.
+    Route::middleware(['jwt.cross_product', 'tenant', 'permission:read'])->group(function (): void {
+        Route::post('graph-intelligence/{tenantId}/search',           [GraphIntelligenceController::class, 'search']);
+        Route::post('graph-intelligence/{tenantId}/traverse',         [GraphIntelligenceController::class, 'traverse']);
+        Route::post('graph-intelligence/{tenantId}/entities/resolve', [GraphIntelligenceController::class, 'resolveEntity'])
+            ->middleware('permission:update');
+        Route::post('graph-intelligence/{tenantId}/evidence',         [GraphIntelligenceController::class, 'evidence']);
+        // Matches ReasoningEngineController::recommend()'s own route gate
+        // exactly (permission:create, because it writes hpbrain_recommendations
+        // and spends money calling the AI gateway) — wrapping it through a
+        // lighter permission would bypass that intentional gate. NOTE:
+        // Role::SERVICE (every K-12/G2G cross-product service-JWT caller)
+        // grants read+update only, never create (see Role::permissions()), so
+        // this endpoint is unreachable over a bare service JWT today — only a
+        // caller whose token resolves to a role that itself grants `create`
+        // (e.g. a human access token with role manager/admin, which
+        // `jwt.cross_product` also accepts) can reach it. That is this route's
+        // existing, intentional behaviour carried over unchanged, not something
+        // introduced here.
+        Route::post('graph-intelligence/{tenantId}/recommend',        [GraphIntelligenceController::class, 'recommend'])
+            ->middleware('permission:create');
     });
 });
