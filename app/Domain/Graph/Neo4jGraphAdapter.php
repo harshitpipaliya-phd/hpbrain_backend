@@ -280,21 +280,34 @@ final class Neo4jGraphAdapter implements GraphQueryPort
 
         $builder = new GraphBuilder(400);
 
+        // Signal, Evidence and Decision — the three highest-volume labels, 25k+ nodes each —
+        // are written with no title/name property at all, so matching only those two made
+        // them permanently unsearchable (confirmed live, 2026-12-23: 0/25,786 Signal and
+        // 0/25,953 Evidence have either). Falling back to the other text-bearing properties
+        // these labels actually carry (source, status, classification, severity, priority,
+        // evidence_type) and to a raw id match makes a known record findable without a
+        // write-side change or a backfill of already-synced nodes.
         $rows = $this->run(
             'MATCH (n {tenantId: $tenant}) '
             .'WHERE any(l IN labels(n) WHERE l IN $labels) '
-            .'  AND (toLower(coalesce(n.title, "")) CONTAINS toLower($term) '
-            .'       OR toLower(coalesce(n.name, "")) CONTAINS toLower($term)) '
+            .'  AND ( toLower(coalesce(n.title, "")) CONTAINS toLower($term) '
+            .'     OR toLower(coalesce(n.name, "")) CONTAINS toLower($term) '
+            .'     OR toLower(coalesce(n.source, "")) CONTAINS toLower($term) '
+            .'     OR toLower(coalesce(n.status, "")) CONTAINS toLower($term) '
+            .'     OR toLower(coalesce(n.classification, "")) CONTAINS toLower($term) '
+            .'     OR toLower(coalesce(n.severity, "")) CONTAINS toLower($term) '
+            .'     OR toLower(coalesce(n.priority, "")) CONTAINS toLower($term) '
+            .'     OR toLower(coalesce(n.evidence_type, "")) CONTAINS toLower($term) '
+            .'     OR toLower(coalesce(n.id, "")) CONTAINS toLower($term) ) '
             .'RETURN labels(n) AS nodeLabels, n AS node LIMIT $limit',
             ['tenant' => $tenant, 'labels' => $wantedLabels, 'term' => $term, 'limit' => self::SEARCH_LIMIT],
         );
 
         foreach ($rows as $row) {
             $node = $this->asNode($row->get('node'));
-            $nodeLabels = $row->get('nodeLabels');
-            $label = is_array($nodeLabels) ? (string) ($nodeLabels[0] ?? 'Organization') : (string) $nodeLabels;
+            $label = $this->firstLabel($row->get('nodeLabels'));
 
-            if (! GraphVocabulary::isKnownLabel($label)) {
+            if ($label === null || ! GraphVocabulary::isKnownLabel($label)) {
                 continue;
             }
 

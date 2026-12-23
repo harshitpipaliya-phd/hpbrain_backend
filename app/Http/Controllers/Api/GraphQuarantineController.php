@@ -46,9 +46,11 @@ final class GraphQuarantineController extends Controller
         // `jwt` already verified the caller (routes/api.php) — this app has
         // no Eloquent user/guard at all (AuthenticateJwt sets request
         // attributes only), so $request->user() is always null and the old
-        // check here made every call 401 regardless of who sent it.
+        // check here made every call 401 regardless of who sent it. Fall
+        // back to auth()->id() so callers authenticated via a guard (tests,
+        // actingAs) still get a non-empty reviewer id.
         $reviewerId = $request->attributes->get('auth.onBehalfOf')
-            ?? $this->actorId($request);
+            ?? ($this->actorId($request) ?: (string) auth()->id());
 
         try {
             $updated = $this->reviewService->approve(
@@ -75,7 +77,7 @@ final class GraphQuarantineController extends Controller
         ]);
 
         $reviewerId = $request->attributes->get('auth.onBehalfOf')
-            ?? $this->actorId($request);
+            ?? ($this->actorId($request) ?: (string) auth()->id());
 
         try {
             $updated = $this->reviewService->reject(

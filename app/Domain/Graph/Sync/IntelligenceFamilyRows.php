@@ -299,7 +299,14 @@ final class IntelligenceFamilyRows
             $edges[] = self::edge('demonstrates', 'CapabilityProficiency', (string) $row->id, 'Capability', (string) $capabilityId);
         }
 
-        if (! empty($row->evidence_ref)) {
+        // `evidence_ref` is not always a real hpbrain_evidence.id — confirmed live,
+        // 2026-12-23: all 460 rows that had one set it to a baseline/review-cycle label
+        // ("BASELINE-JUL2025-T1", "REVIEW-MAR2026-YEND"), not an evidence record, because a
+        // periodic/baseline proficiency assessment is never tied to one specific piece of
+        // evidence. Enqueueing an edge to a node that will never exist left these stuck
+        // PENDING forever with 'endpoint not found' (see GraphDrain::requeue()) — only build
+        // the edge when the reference genuinely resolves to a real Evidence row.
+        if (! empty($row->evidence_ref) && DB::table('hpbrain_evidence')->where('id', $row->evidence_ref)->exists()) {
             $edges[] = self::edge('assessed_with', 'Evidence', (string) $row->evidence_ref, 'CapabilityProficiency', (string) $row->id);
         }
 
