@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Domain\Authorization\Role;
 use App\Domain\Universal\EntityResolver;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use RuntimeException;
 
 abstract class Controller
 {
@@ -28,6 +30,45 @@ abstract class Controller
     protected function actorId(Request $request): string
     {
         return (string) $request->attributes->get('auth.userId');
+    }
+
+    /**
+     * The reviewer id for an action that asserts a human validated something
+     * (e.g. approving a relationship candidate or a quarantined entity) —
+     * stricter than actorId(). A human token is always attributable. A
+     * service-to-service token (AuthenticateCrossProductCaller, auth.role ===
+     * Role::SERVICE) is only attributable when the calling product told us
+     * who on its own side triggered this (`on_behalf_of`); without that
+     * claim, a bare service call must not be able to make a write look like
+     * a person reviewed it — it would otherwise fall back to a generic
+     * 'service:k-12'/'service:g2g' id that no one actually chose.
+     *
+     * Intentionally not used by reject()/rollback() — declining or reverting
+     * something is not asserting a validated fact, so those stay reachable
+     * by a bare service token like every other legitimate service-to-service
+     * operation.
+     *
+     * @throws RuntimeException when a service caller has no on_behalf_of claim
+     */
+    protected function attributableReviewerId(Request $request): string
+    {
+        $onBehalfOf = $request->attributes->get('auth.onBehalfOf');
+
+        if (is_string($onBehalfOf) && $onBehalfOf !== '') {
+            return $onBehalfOf;
+        }
+
+        if ($request->attributes->get('auth.role') === Role::SERVICE->value) {
+            throw new RuntimeException(
+                'This action requires an attributable human reviewer. A service-to-service call must include on_behalf_of.'
+            );
+        }
+
+        // Matches GraphQuarantineController's own actorId() ?: auth()->id()
+        // fallback: callers authenticated via a guard (tests, actingAs)
+        // rather than AuthenticateCrossProductCaller's request attributes
+        // still get a non-empty reviewer id.
+        return $this->actorId($request) ?: (string) auth()->id();
     }
 
     /**
