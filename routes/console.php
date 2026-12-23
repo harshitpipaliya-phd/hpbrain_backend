@@ -16,6 +16,15 @@ use Illuminate\Support\Facades\Schedule;
  *
  * On Windows, the equivalent is a Task Scheduler entry running the same command
  * every minute.
+ *
+ * EVERY `->runInBackground()` BELOW IS GUARDED WITH `->tap(fn ($e) => windows_os() || $e->runInBackground())`
+ * INSTEAD OF A BARE CALL. Illuminate\Console\Scheduling\CommandBuilder's Windows branch wraps a background
+ * event as `start /b cmd /v:on /c "(... & schedule:finish ...)"`, and on this host the started process
+ * inherits the scheduler's own output pipe handle, so schedule:run's wait on that pipe never returns.
+ * Confirmed live on 2026-12-23: graph:drain sat as "Running ... in background" for 10+ minutes and
+ * blocked every later tick (schedule:run runs due entries in sequence within one process). Every entry
+ * below already tolerates running inline — it has its own withoutOverlapping() — so background mode is
+ * simply skipped on Windows; Linux keeps the real background run.
  */
 
 // --once so the command processes one batch and exits, leaving the pacing to
@@ -30,7 +39,7 @@ use Illuminate\Support\Facades\Schedule;
 Schedule::command('brain:process-events --once')
     ->everyMinute()
     ->withoutOverlapping()
-    ->runInBackground();
+    ->tap(fn ($e) => windows_os() || $e->runInBackground());
 
 // Daily metric snapshot. Idempotent within a day, so a retried run overwrites
 // rather than double-counting — see SnapshotWriter for why that cannot be left
@@ -41,7 +50,7 @@ Schedule::command('brain:process-events --once')
 Schedule::command('brain:snapshot')
     ->dailyAt('02:00')
     ->withoutOverlapping()
-    ->runInBackground();
+    ->tap(fn ($e) => windows_os() || $e->runInBackground());
 
 // Detection. Until this existed the rules had one caller — an HTTP endpoint —
 // so a signal was raised only when somebody happened to open a screen. A Brain
@@ -54,7 +63,7 @@ Schedule::command('brain:snapshot')
 Schedule::command('brain:detect')
     ->hourlyAt(10)
     ->withoutOverlapping()
-    ->runInBackground();
+    ->tap(fn ($e) => windows_os() || $e->runInBackground());
 
 // The two DATABASE-ONLY steps between detection and reasoning. Until these were
 // scheduled, signals piled up with no case and no stated cause unless a person
@@ -71,12 +80,12 @@ Schedule::command('brain:detect')
 Schedule::command('brain:open-cases')
     ->hourlyAt(15)
     ->withoutOverlapping()
-    ->runInBackground();
+    ->tap(fn ($e) => windows_os() || $e->runInBackground());
 
 Schedule::command('brain:propose-hypotheses')
     ->hourlyAt(20)
     ->withoutOverlapping()
-    ->runInBackground();
+    ->tap(fn ($e) => windows_os() || $e->runInBackground());
 
 // DELIBERATELY NOT SCHEDULED, and pinned by tests/Feature/SchedulerDefinitionTest:
 //   brain:reason-signals       buys a provider call per signal on EVERY run (a second
@@ -101,7 +110,7 @@ Schedule::command('brain:propose-hypotheses')
 Schedule::command('intelligence:warm')
     ->hourlyAt(25)
     ->withoutOverlapping()
-    ->runInBackground();
+    ->tap(fn ($e) => windows_os() || $e->runInBackground());
 
 // Derived operational intelligence, on the same principle and for the same
 // reason: the aggregates are cached against a fingerprint of the records, so
@@ -117,7 +126,7 @@ Schedule::command('intelligence:warm')
 Schedule::command('operations:warm')
     ->hourlyAt(40)
     ->withoutOverlapping()
-    ->runInBackground();
+    ->tap(fn ($e) => windows_os() || $e->runInBackground());
 
 // Phase 1 KG/CG — the graph outbox's drain and reconcile, same --once /
 // withoutOverlapping / runInBackground shape as brain:process-events above.
@@ -135,7 +144,7 @@ Schedule::command('operations:warm')
 Schedule::command('graph:drain --once')
     ->everyMinute()
     ->withoutOverlapping()
-    ->runInBackground();
+    ->tap(fn ($e) => windows_os() || $e->runInBackground());
 
 // Reconcile's own backlog report runs even with Neo4j inactive (it is the
 // outbox's health check); its MySQL/Neo4j diff is itself gated the same way
@@ -144,7 +153,7 @@ Schedule::command('graph:drain --once')
 Schedule::command('graph:reconcile')
     ->dailyAt('03:30')
     ->withoutOverlapping()
-    ->runInBackground();
+    ->tap(fn ($e) => windows_os() || $e->runInBackground());
 
 
 // SQL Database Connector — recurring syncs for connections whose mapping is
@@ -153,4 +162,4 @@ Schedule::command('graph:reconcile')
 Schedule::command('dbconnector:sync-due')
     ->hourly()
     ->withoutOverlapping()
-    ->runInBackground();
+    ->tap(fn ($e) => windows_os() || $e->runInBackground());
