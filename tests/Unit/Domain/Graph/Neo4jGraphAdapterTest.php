@@ -301,6 +301,19 @@ final class Neo4jGraphAdapterTest extends TestCase
         $client = Mockery::mock(ClientInterface::class);
         $client->shouldReceive('run')
             ->once()
+            ->with(
+                Mockery::on(fn (string $cypher): bool => str_contains($cypher, '{tenantId: $tenant}')),
+                Mockery::any(),
+            )
+            ->andReturn($this->summarizedResult([]));
+        // No Organization node anywhere in the graph either — 'populated' tells
+        // the caller this tenant's graph was never seeded, not merely empty.
+        $client->shouldReceive('run')
+            ->once()
+            ->with(
+                Mockery::on(fn (string $cypher): bool => $cypher === 'MATCH (org:Organization) RETURN org LIMIT 1'),
+                [],
+            )
             ->andReturn($this->summarizedResult([]));
 
         $adapter = new Neo4jGraphAdapter($client);
@@ -308,6 +321,39 @@ final class Neo4jGraphAdapterTest extends TestCase
 
         self::assertNull($result['root']);
         self::assertSame(0, $result['nodeCount']);
+        self::assertFalse($result['populated']);
+    }
+
+    public function test_overview_with_no_organization_for_this_tenant_but_others_exist_is_populated(): void
+    {
+        // Distinguishes "this tenant has none yet" from "nobody has ever
+        // written an Organization to this graph" — only the latter should
+        // read as "not synced" to the Explorer.
+        /** @var ClientInterface&MockInterface $client */
+        $client = Mockery::mock(ClientInterface::class);
+        $client->shouldReceive('run')
+            ->once()
+            ->with(
+                Mockery::on(fn (string $cypher): bool => str_contains($cypher, '{tenantId: $tenant}')),
+                Mockery::any(),
+            )
+            ->andReturn($this->summarizedResult([]));
+        $client->shouldReceive('run')
+            ->once()
+            ->with(
+                Mockery::on(fn (string $cypher): bool => $cypher === 'MATCH (org:Organization) RETURN org LIMIT 1'),
+                [],
+            )
+            // The adapter only checks this result set's emptiness here — it
+            // never dereferences a node — so a non-empty scalar row is enough
+            // and avoids mocking Node, which is final.
+            ->andReturn($this->summarizedResult([['org' => 'present']]));
+
+        $adapter = new Neo4jGraphAdapter($client);
+        $result = $adapter->overview('tenant-7');
+
+        self::assertNull($result['root']);
+        self::assertTrue($result['populated']);
     }
 
     /* ══════════════════════════════════════════════════════════════ path ══ */

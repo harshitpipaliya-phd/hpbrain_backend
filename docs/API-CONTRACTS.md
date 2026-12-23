@@ -593,3 +593,18 @@ Read-only external intelligence connectors (`gsearch`, `gnews`, `worldbank`, `da
 - `GET external-intel/worldbank/indicators?search=` -> `{ indicators }`
 - `GET external-intel/{service}` / `PUT external-intel/{service}` / `DELETE external-intel/{service}/credentials` / `POST external-intel/{service}/sync` (`202`) / `DELETE external-intel/{service}`
 <!-- external-intelligence-connectors:end -->
+
+<!-- graph-intelligence:start -->
+## Universal Graph Intelligence API — `/api/v1/graph-intelligence/{tenantId}/*`
+
+Cross-product (K-12, G2G, EB), 5-capability contract (`graph.search`, `graph.traverse`, `entity.resolve`,
+`evidence.retrieve`, `recommend`), each a thin wrapper over an existing engine — no new graph logic here.
+Full detail: `docs/GRAPH-INTELLIGENCE-API.md`. Canonical contract (response shape, decided semantics):
+`next_lms_erp/docs/intelligence-api/openapi.yaml` + `mapping.md` §11. Gated `jwt.cross_product` (the same
+middleware the quarantine/ingest bridge above uses) + `tenant` + `permission:read` (`entities/resolve`
+needs `permission:update`, `recommend` needs `permission:create` — unreachable by a bare service JWT,
+since `Role::SERVICE` never grants `create`).
+
+- `POST graph-intelligence/{tenantId}/search` / `.../traverse` / `.../evidence` / `.../recommend`
+- `POST graph-intelligence/{tenantId}/entities/resolve`
+<!-- graph-intelligence:end -->

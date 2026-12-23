@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Providers;
 
+use App\Domain\Graph\Analytics\EloquentRelationshipRecommendationRepository;
+use App\Domain\Graph\Analytics\RelationshipRecommendationRepositoryInterface;
 use App\Domain\Graph\GraphProjection;
 use App\Domain\Graph\GraphQueryPort;
 use App\Domain\Graph\Neo4jGraphAdapter;
@@ -86,6 +88,13 @@ final class IntelligenceServiceProvider extends ServiceProvider
         // interface so callers (SharedContextController, future GraphRag
         // callers) never depend on the concrete class.
         $this->app->bind(ContextAssemblyContract::class, ContextAssembler::class);
+
+        // Self-Evolving KG relationship-ingest (2026-12-22): this interface
+        // was never bound anywhere before — Neo4jRecommendationPromoter and
+        // GraphAnalyticsController's own (unused) code paths that depend on
+        // it could not be container-resolved at all. Stateless, so bind()
+        // (transient) is correct, same reasoning as GraphQueryPort above.
+        $this->app->bind(RelationshipRecommendationRepositoryInterface::class, EloquentRelationshipRecommendationRepository::class);
 
         $this->app->scoped(\App\Domain\Graph\Enrichment\GraphEnrichmentEngine::class, function ($app) {
             return new \App\Domain\Graph\Enrichment\GraphEnrichmentEngine(

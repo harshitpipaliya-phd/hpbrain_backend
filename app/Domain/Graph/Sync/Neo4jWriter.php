@@ -99,6 +99,41 @@ final class Neo4jWriter
     }
 
     /**
+     * Self-Evolving KG relationship-ingest rollback — there was no delete
+     * counterpart to mergeRelationship() in this class before this method:
+     * GraphDrain's outbox only ever dispatches 'node'/'relationship' MERGE
+     * events, never a delete. Added for the same reason
+     * RelationshipRecommendationGovernanceService's rollback needs a real
+     * retraction, not just a status flip — mirrors mergeRelationship()'s
+     * exact label/type validation and tenant-scoped MATCH.
+     *
+     * @return bool  true if a matching relationship existed and was deleted
+     */
+    public function deleteRelationship(
+        string $tenant,
+        string $type,
+        string $fromLabel,
+        string $fromId,
+        string $toLabel,
+        string $toId,
+    ): bool {
+        $this->assertKnownLabel($fromLabel);
+        $this->assertKnownLabel($toLabel);
+
+        if (! array_key_exists($type, GraphVocabulary::RELATIONSHIPS)) {
+            throw new InvalidArgumentException("Neo4jWriter::deleteRelationship() given unknown type \"{$type}\".");
+        }
+
+        $rows = $this->client()->run(
+            "MATCH (a:{$fromLabel} {tenantId: \$tenant, id: \$fromId})-[r:{$type}]->(b:{$toLabel} {tenantId: \$tenant, id: \$toId}) "
+            .'DELETE r RETURN count(r) AS deleted',
+            ['tenant' => $tenant, 'fromId' => $fromId, 'toId' => $toId],
+        )->list();
+
+        return $rows !== [] && (int) $rows[0]->get('deleted') > 0;
+    }
+
+    /**
      * Which of $ids already exist as a $label node for this tenant —
      * graph:reconcile's own building block, not used by the drain path.
      *

@@ -98,8 +98,17 @@ final class Neo4jGraphAdapter implements GraphQueryPort
         );
 
         if ($orgRows === []) {
+            // Distinguishes "this tenant has no Organization node yet" from
+            // "no Organization has ever been written to this graph at all" —
+            // the latter means the write-side sync for this label family was
+            // never built (see class docblock), not that this tenant is
+            // simply new. The Explorer uses this to show an honest "graph
+            // not populated yet" message instead of a silent blank canvas.
+            $anyOrgEverWritten = $this->run('MATCH (org:Organization) RETURN org LIMIT 1', []) !== [];
+
             return $builder->result() + [
                 'root' => null, 'depth' => $depth, 'tenantId' => $tenant,
+                'populated' => $anyOrgEverWritten,
             ];
         }
 
@@ -131,9 +140,10 @@ final class Neo4jGraphAdapter implements GraphQueryPort
         }
 
         return $builder->result() + [
-            'root'     => ['label' => 'Organization', 'id' => $tenant, 'key' => $rootKey],
-            'depth'    => $depth,
-            'tenantId' => $tenant,
+            'root'      => ['label' => 'Organization', 'id' => $tenant, 'key' => $rootKey],
+            'depth'     => $depth,
+            'tenantId'  => $tenant,
+            'populated' => true,
         ];
     }
 
