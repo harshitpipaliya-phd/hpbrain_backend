@@ -51,6 +51,9 @@ final class CrmConnectorsTest extends ConnectorTestCase
 
     private int $sfStatus = 200;
 
+    /** @var array<int, array<string, mixed>> */
+    private array $sfPage2 = [];
+
     /** @var array<string, array<int, array<string, mixed>>> */
     private array $sfRecords = [];
 
@@ -281,7 +284,7 @@ final class CrmConnectorsTest extends ConnectorTestCase
                 if (str_contains($url, '/query/cursor-page-2')) {
                     return Http::response([
                         'done' => true,
-                        'records' => [$this->sfRecords['Opportunity'][1]],
+                        'records' => $this->sfPage2,
                     ]);
                 }
 
@@ -299,6 +302,8 @@ final class CrmConnectorsTest extends ConnectorTestCase
                 ));
 
                 if ($obj === 'Opportunity' && count($list) === 2) {
+                    $this->sfPage2 = [$list[1]];
+
                     return Http::response([
                         'done' => false,
                         'nextRecordsUrl' => '/services/data/v60.0/query/cursor-page-2',
