@@ -918,6 +918,20 @@ final class IngestionService
 
         $this->jobs->update($tenantId, $jobId, ['status' => 'processing']);
 
+        $this->outbox->node($tenantId, 'Dataset', $dataset, [
+            'source_key'  => $batch->sourceKey,
+            'source_type' => $batch->sourceType,
+            'name'        => (string) ($source['display_name'] ?? $dataset),
+        ]);
+        $this->outbox->relationship(
+            $tenantId,
+            'ran_job',
+            'Dataset',
+            $dataset,
+            'ImportJob',
+            $jobId,
+        );
+
         $created = [];
         $success = 0;
         $errors = 0;
