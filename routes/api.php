@@ -1422,6 +1422,25 @@ Route::prefix('v1')->group(function () {
             Route::post('health/proposals/{proposalId}/rollback', [GraphHealthController::class, 'rollback'])
                 ->middleware('permission:decision.approve');
         });
+
+        // Findings (Graph Reasoning Engine) — EB's own SPA door into the SAME
+        // GraphIntelligenceController methods the `jwt.cross_product` group
+        // below exposes to K-12/G2G. Deliberately a DIFFERENT path
+        // (`graph/{tenantId}/...`, this prefix's own namespace) rather than
+        // reusing `graph-intelligence/{tenantId}/findings` — Laravel matches
+        // the first-registered route for a given method+URI, so registering
+        // the same path here, ahead of the `jwt.cross_product` group below,
+        // would silently steal every cross-product call too and reject it
+        // with the strict human-only `jwt` check (the exact failure mode
+        // this file's own docblock warns about a few lines down). These are
+        // plain reads (permission:read, the group floor) over the Finding
+        // contract (VALIDATED_FACT/HYPOTHESIS/PREDICTION via
+        // SufficiencyCheck) — no new controller code, just a second,
+        // browser-reachable route onto the same methods.
+        Route::post('graph/{tenantId}/findings',        [GraphIntelligenceController::class, 'findings']);
+        Route::post('graph/{tenantId}/patterns',         [GraphIntelligenceController::class, 'patterns']);
+        Route::post('graph/{tenantId}/root-cause',       [GraphIntelligenceController::class, 'rootCause']);
+        Route::post('graph/{tenantId}/risk-indicators',  [GraphIntelligenceController::class, 'riskIndicators']);
     });
 
     // ---- Cross-product machine callers (Unified KG Phase 1) ---------------
@@ -1515,5 +1534,17 @@ Route::prefix('v1')->group(function () {
         // introduced here.
         Route::post('graph-intelligence/{tenantId}/recommend',        [GraphIntelligenceController::class, 'recommend'])
             ->middleware('permission:create');
+        // graph.reason — the 6th capability, K-12-only until now. Read-only
+        // (permission:read, same as search/traverse/evidence above): it wraps
+        // EntityIntelligenceComposer/OrganizationScorecard, which write nothing.
+        Route::post('graph-intelligence/{tenantId}/reason',           [GraphIntelligenceController::class, 'reason']);
+        // findings.retrieve — the Finding contract (VALIDATED_FACT/HYPOTHESIS/
+        // PREDICTION classification via SufficiencyCheck). Read-only, same gate
+        // as search/traverse/evidence/reason above.
+        Route::post('graph-intelligence/{tenantId}/findings',         [GraphIntelligenceController::class, 'findings']);
+        // B2 presets — same gate, same composer, different source filter.
+        Route::post('graph-intelligence/{tenantId}/patterns',         [GraphIntelligenceController::class, 'patterns']);
+        Route::post('graph-intelligence/{tenantId}/root-cause',       [GraphIntelligenceController::class, 'rootCause']);
+        Route::post('graph-intelligence/{tenantId}/risk-indicators',  [GraphIntelligenceController::class, 'riskIndicators']);
     });
 });

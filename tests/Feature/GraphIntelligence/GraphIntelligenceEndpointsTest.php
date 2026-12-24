@@ -215,4 +215,71 @@ final class GraphIntelligenceEndpointsTest extends TestCase
             ->assertStatus(422)
             ->assertJsonPath('success', false);
     }
+
+    // ---- graph.reason -------------------------------------------------------
+
+    public function test_reason_happy_path_for_the_organization_subject(): void
+    {
+        $response = $this->withHeaders($this->auth())
+            ->postJson('/api/v1/graph-intelligence/'.self::TENANT.'/reason', [
+                'subject' => ['entity' => 'organization', 'id' => self::TENANT],
+            ]);
+
+        $response->assertOk()->assertJsonPath('success', true);
+        $data = $response->json('data');
+
+        self::assertArrayHasKey('findings', $data);
+        self::assertArrayHasKey('restricted', $data);
+        self::assertArrayHasKey('reason', $data);
+        self::assertFalse($data['restricted']);
+        self::assertIsArray($data['findings']);
+
+        foreach ($data['findings'] as $finding) {
+            self::assertSame('organization', $finding['domain']);
+            self::assertContains(
+                $finding['finding_type'],
+                ['observed_fact', 'calculated_metric', 'trend', 'anomaly', 'hypothesis', 'correlation', 'causal_conclusion', 'risk', 'opportunity', 'recommendation', 'forecast', 'measured_outcome'],
+            );
+            self::assertSame('weighted_component', $finding['confidence']['model']);
+            self::assertNull($finding['graph_path']);
+            self::assertFalse($finding['governed']);
+            self::assertFalse($finding['persisted']);
+        }
+    }
+
+    public function test_reason_reports_restricted_for_an_unknown_subject_entity(): void
+    {
+        $response = $this->withHeaders($this->auth())
+            ->postJson('/api/v1/graph-intelligence/'.self::TENANT.'/reason', [
+                'subject' => ['entity' => 'widget', 'id' => '1'],
+            ]);
+
+        // Caught by route-level validation (subject.entity is in:person,department,organization)
+        // before GraphReasoningService is ever reached — a well-formed-but-unsupported
+        // entity never gets this far.
+        $response->assertStatus(422)->assertJsonPath('success', false);
+    }
+
+    public function test_reason_reports_restricted_for_a_person_that_does_not_exist(): void
+    {
+        $response = $this->withHeaders($this->auth())
+            ->postJson('/api/v1/graph-intelligence/'.self::TENANT.'/reason', [
+                'subject' => ['entity' => 'person', 'id' => 'no-such-person-id'],
+            ]);
+
+        $response->assertOk()->assertJsonPath('success', true);
+        $data = $response->json('data');
+
+        self::assertTrue($data['restricted']);
+        self::assertSame([], $data['findings']);
+        self::assertIsString($data['reason']);
+    }
+
+    public function test_reason_requires_a_subject(): void
+    {
+        $this->withHeaders($this->auth())
+            ->postJson('/api/v1/graph-intelligence/'.self::TENANT.'/reason', [])
+            ->assertStatus(422)
+            ->assertJsonPath('success', false);
+    }
 }
