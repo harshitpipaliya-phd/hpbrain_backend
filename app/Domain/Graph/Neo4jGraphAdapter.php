@@ -98,18 +98,16 @@ final class Neo4jGraphAdapter implements GraphQueryPort
         );
 
         if ($orgRows === []) {
-            // Distinguishes "this tenant has no Organization node yet" from
-            // "no Organization has ever been written to this graph at all" —
-            // the latter means the write-side sync for this label family was
-            // never built (see class docblock), not that this tenant is
-            // simply new. The Explorer uses this to show an honest "graph
-            // not populated yet" message instead of a silent blank canvas.
-            $anyOrgEverWritten = $this->run('MATCH (org:Organization) RETURN org LIMIT 1', []) !== [];
-
-            return $builder->result() + [
-                'root' => null, 'depth' => $depth, 'tenantId' => $tenant,
-                'populated' => $anyOrgEverWritten,
-            ];
+            // No Organization node exists for this tenant — either nobody has built the
+            // org-chart write pipeline yet (true here: Organization/Department/Person/
+            // Student have zero nodes, confirmed live 2026-12-23), or this tenant simply
+            // predates it. Either way, insisting on an Organization root hid every
+            // already-synced intelligence-family node (Signal, Evidence, Case, Decision...)
+            // behind a "not populated" message — confirmed live: a tenant with 15,000+
+            // signal nodes still got populated:false, 0 nodes, for every include scope,
+            // because every module panel calls this same overview(). Fall back to a
+            // rootless snapshot of whatever this tenant's graph genuinely holds instead.
+            return $this->overviewWithoutOrganization($builder, $tenant, $depth, $include);
         }
 
         $org = $this->asNode($orgRows[0]->get('org'));
@@ -282,21 +280,34 @@ final class Neo4jGraphAdapter implements GraphQueryPort
 
         $builder = new GraphBuilder(400);
 
+        // Signal, Evidence and Decision — the three highest-volume labels, 25k+ nodes each —
+        // are written with no title/name property at all, so matching only those two made
+        // them permanently unsearchable (confirmed live, 2026-12-23: 0/25,786 Signal and
+        // 0/25,953 Evidence have either). Falling back to the other text-bearing properties
+        // these labels actually carry (source, status, classification, severity, priority,
+        // evidence_type) and to a raw id match makes a known record findable without a
+        // write-side change or a backfill of already-synced nodes.
         $rows = $this->run(
             'MATCH (n {tenantId: $tenant}) '
             .'WHERE any(l IN labels(n) WHERE l IN $labels) '
-            .'  AND (toLower(coalesce(n.title, "")) CONTAINS toLower($term) '
-            .'       OR toLower(coalesce(n.name, "")) CONTAINS toLower($term)) '
+            .'  AND ( toLower(coalesce(n.title, "")) CONTAINS toLower($term) '
+            .'     OR toLower(coalesce(n.name, "")) CONTAINS toLower($term) '
+            .'     OR toLower(coalesce(n.source, "")) CONTAINS toLower($term) '
+            .'     OR toLower(coalesce(n.status, "")) CONTAINS toLower($term) '
+            .'     OR toLower(coalesce(n.classification, "")) CONTAINS toLower($term) '
+            .'     OR toLower(coalesce(n.severity, "")) CONTAINS toLower($term) '
+            .'     OR toLower(coalesce(n.priority, "")) CONTAINS toLower($term) '
+            .'     OR toLower(coalesce(n.evidence_type, "")) CONTAINS toLower($term) '
+            .'     OR toLower(coalesce(n.id, "")) CONTAINS toLower($term) ) '
             .'RETURN labels(n) AS nodeLabels, n AS node LIMIT $limit',
             ['tenant' => $tenant, 'labels' => $wantedLabels, 'term' => $term, 'limit' => self::SEARCH_LIMIT],
         );
 
         foreach ($rows as $row) {
             $node = $this->asNode($row->get('node'));
-            $nodeLabels = $row->get('nodeLabels');
-            $label = is_array($nodeLabels) ? (string) ($nodeLabels[0] ?? 'Organization') : (string) $nodeLabels;
+            $label = $this->firstLabel($row->get('nodeLabels'));
 
-            if (! GraphVocabulary::isKnownLabel($label)) {
+            if ($label === null || ! GraphVocabulary::isKnownLabel($label)) {
                 continue;
             }
 
@@ -681,6 +692,91 @@ final class Neo4jGraphAdapter implements GraphQueryPort
      * GraphVocabulary::relationship() — this guard stops that fallback from
      * ever firing for a type this adapter chose to query).
      */
+    /**
+     * Rootless overview for a tenant with no Organization node: builds a flat snapshot from
+     * whatever intelligence-family data (Signal, Evidence, Case, Decision, ...) this tenant
+     * genuinely has in Neo4j, instead of requiring an org-chart root that may never exist.
+     * Only reports populated:false when this tenant truly has nothing at all in the graph.
+     */
+    private function overviewWithoutOrganization(GraphBuilder $builder, string $tenant, int $depth, array $include): array
+    {
+        $labels = array_values(array_filter(
+            array_keys(GraphVocabulary::LABEL_FAMILY),
+            fn (string $label): bool => GraphVocabulary::family($label) === GraphVocabulary::FAMILY_INTELLIGENCE,
+        ));
+
+        // One capped query per label, not a single `LIMIT` shared across all of them — a
+        // single query would let whichever label has the most rows (Signal, tens of
+        // thousands deep for an active tenant) fill the entire budget, crowding out every
+        // other label and any node they might have connected to (so edges would never
+        // form). The same "one label starves the rest" failure mode already found and
+        // fixed for K12's merged module view.
+        $perLabelLimit = max(5, (int) floor(self::OVERVIEW_BUDGET / max(1, count($labels))));
+        $keys = [];
+
+        foreach ($labels as $label) {
+            $rows = $this->run(
+                'MATCH (n {tenantId: $tenant}) WHERE $label IN labels(n) RETURN n LIMIT $limit',
+                ['tenant' => $tenant, 'label' => $label, 'limit' => $perLabelLimit],
+            );
+
+            foreach ($rows as $row) {
+                $node = $this->asNode($row->get('n'));
+                $id = (string) $this->property($node, 'id', '');
+                $key = $builder->node($label, $id, $this->title($node, $label.' '.$id), null, $this->displayProperties($node));
+
+                if ($key !== null) {
+                    $keys[$label.'|'.$id] = $key;
+                }
+            }
+        }
+
+        if ($keys === []) {
+            // Nothing in the intelligence family either — check whether this tenant has
+            // ANY node at all before calling it unpopulated.
+            $anyDataForTenant = $this->run('MATCH (n {tenantId: $tenant}) RETURN n LIMIT 1', ['tenant' => $tenant]) !== [];
+
+            return $builder->result() + ['root' => null, 'depth' => $depth, 'tenantId' => $tenant, 'populated' => $anyDataForTenant];
+        }
+
+        $types = $include === [] ? $this->intelligenceRelationshipTypes() : $this->relationshipTypesFor($include);
+
+        $edgeRows = $this->run(
+            'MATCH (a {tenantId: $tenant})-[r]->(b {tenantId: $tenant}) '
+            .'WHERE any(l IN labels(a) WHERE l IN $labels) AND any(l IN labels(b) WHERE l IN $labels) '
+            .'  AND type(r) IN $types '
+            .'RETURN labels(a) AS fromLabels, a AS from, type(r) AS relType, labels(b) AS toLabels, b AS to LIMIT $limit',
+            ['tenant' => $tenant, 'labels' => $labels, 'types' => $types, 'limit' => self::OVERVIEW_BUDGET],
+        );
+
+        foreach ($edgeRows as $row) {
+            $fromLabel = $this->firstLabel($row->get('fromLabels'));
+            $toLabel = $this->firstLabel($row->get('toLabels'));
+
+            if ($fromLabel === null || $toLabel === null) {
+                continue;
+            }
+
+            $fromId = (string) $this->property($this->asNode($row->get('from')), 'id', '');
+            $toId = (string) $this->property($this->asNode($row->get('to')), 'id', '');
+            $builder->edge($keys[$fromLabel.'|'.$fromId] ?? null, $keys[$toLabel.'|'.$toId] ?? null, (string) $row->get('relType'));
+        }
+
+        return $builder->result() + ['root' => null, 'depth' => $depth, 'tenantId' => $tenant, 'populated' => true];
+    }
+
+    /** @return string|null the node's first label — labels(n) comes back as a Laudis CypherList, not a plain array */
+    private function firstLabel(mixed $nodeLabels): ?string
+    {
+        if ($nodeLabels instanceof \Laudis\Neo4j\Types\CypherList) {
+            $nodeLabels = $nodeLabels->toArray();
+        }
+
+        $label = is_array($nodeLabels) ? ($nodeLabels[0] ?? null) : $nodeLabels;
+
+        return $label === null ? null : (string) $label;
+    }
+
     private function attachNeighbour(GraphBuilder $builder, string $tenant, ?string $fromKey, string $relType, Node $node, bool $outgoing = true): void
     {
         if (! in_array($relType, $this->allKnownRelationshipTypes(), true)) {

@@ -342,13 +342,21 @@ final class GraphController extends Controller
         }
     }
 
+    /**
+     * FIX (2026-12-23): this used to put $e->getMessage() straight into the client-facing
+     * `message` field — the same class of leak G2G's GraphModuleBrowser and this app's own
+     * GraphIntelligenceController::degraded() were both hardened against, but never
+     * backported here, the controller that actually backs EB's own SPA Graph Explorer. A
+     * Neo4j driver exception can legitimately contain the Bolt URI and credentials; the real
+     * message is logged server-side only, and the caller gets a fixed, safe message instead.
+     */
     private function failed(Throwable $e): JsonResponse
     {
         report($e);
 
         return response()->json([
             'error'     => 'graph_unavailable',
-            'message'   => $e->getMessage(),
+            'message'   => 'The knowledge graph is temporarily unavailable. Please try again shortly.',
             'nodes'     => [],
             'edges'     => [],
             'truncated' => [],

@@ -60,6 +60,17 @@ final class GraphDrain
 {
     private const MAX_ATTEMPTS = 5;
 
+    /**
+     * A far higher ceiling than MAX_ATTEMPTS, used only by requeue() below — a row waiting on
+     * its endpoint to drain within the SAME backlog (requeue()'s original, still-valid reason
+     * for existing) resolves within a cycle or two and never gets close to this; a row whose
+     * endpoint will NEVER be written (confirmed live, 2026-12-23: 823 rows referencing the
+     * Organization/Department/Person/Student family, which has no write pipeline at all) was
+     * previously invisible forever — PENDING→PENDING with attempts stuck at 0, last_error
+     * permanently 'endpoint not found', never reaching FAILED where monitoring would notice.
+     */
+    private const MAX_MISSING_ENDPOINT_ATTEMPTS = 500;
+
     /** A claim older than this with no SENT/FAILED/PENDING resolution is presumed abandoned by a dead process, not a slow one. */
     private const STALE_CLAIM_SECONDS = 300;
 
@@ -240,11 +251,14 @@ final class GraphDrain
         ]);
     }
 
-    /** Missing-endpoint requeue — unlike failOrRequeue(), never counts toward MAX_ATTEMPTS. */
+    /** Missing-endpoint requeue — counts toward MAX_MISSING_ENDPOINT_ATTEMPTS, not MAX_ATTEMPTS. */
     private function requeue(object $row): void
     {
+        $attempts = (int) $row->attempts + 1;
+
         DB::table('hpbrain_kg_graph_outbox')->where('id', $row->id)->update([
-            'status'       => 'PENDING',
+            'status'       => $attempts >= self::MAX_MISSING_ENDPOINT_ATTEMPTS ? 'FAILED' : 'PENDING',
+            'attempts'     => $attempts,
             'last_error'   => 'endpoint not found',
             'updated_date' => $this->now(),
         ]);

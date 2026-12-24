@@ -11,6 +11,7 @@ use App\Domain\Graph\Enrichment\ExtractedEntity;
 use App\Domain\Graph\Enrichment\ProvenanceRecord;
 use App\Domain\Graph\GraphQueryPort;
 use App\Domain\Graph\GraphVocabulary;
+use App\Domain\GraphReason\GraphReasoningService;
 use App\Domain\Verbs\RecommendVerb;
 use App\Http\Controllers\Api\AiIntelligence\AiIntelligenceController;
 use App\Repositories\EvidenceRepository;
@@ -77,6 +78,8 @@ final class GraphIntelligenceController extends AiIntelligenceController
         private readonly EnrichmentGraphLookup $graphLookup,
         private readonly EvidenceRepository $evidenceRepository,
         private readonly RecommendVerb $recommendVerb,
+        private readonly GraphReasoningService $graphReasoning,
+        private readonly \App\Domain\Intelligence\Findings\FindingComposer $findingComposer,
     ) {
     }
 
@@ -565,6 +568,126 @@ final class GraphIntelligenceController extends AiIntelligenceController
                 'params_summary' => ['signal_id' => $data['signalId'], 'state' => $payload['state'] ?? null],
                 'confidence'     => $payload['confidence'] ?? null,
             ]);
+
+            return $this->success('ok', $payload);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    /**
+     * graph.reason — the 6th Universal Graph Intelligence API capability. A
+     * thin wrapper over GraphReasoningService, which itself wraps the EXISTING
+     * EntityIntelligenceComposer / OrganizationScorecard / IntelligenceSummaryComposer
+     * chain — no new scoring, no new confidence computation. Read-only:
+     * `permission:read` on the route, matching search/traverse/evidence (not
+     * `permission:create` like recommend(), since this writes nothing).
+     */
+    public function reason(Request $request, string $tenantId): JsonResponse
+    {
+        try {
+            $data = $request->validate([
+                'subject' => ['required', 'array'],
+                'subject.entity' => ['required', 'string', 'in:person,department,organization'],
+                'subject.id' => ['required', 'string'],
+            ]);
+
+            $result = $this->graphReasoning->reason($data, $tenantId);
+
+            $this->audit($request, $tenantId, 'reason', [
+                'capability' => 'reason',
+                'params_summary' => ['subject' => $data['subject']],
+                'confidence' => null,
+            ]);
+
+            return $this->success('ok', $result);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    /**
+     * `findings.retrieve` — the Finding contract's general-purpose read.
+     * Every registered FindingSource (today: hpbrain_hypotheses), each
+     * finding classified VALIDATED_FACT/HYPOTHESIS/PREDICTION via the SAME
+     * App\Domain\Undetermined\SufficiencyCheck gate the rest of this
+     * product's governed pipeline already uses — not a re-derived copy.
+     * Deliberately separate from `reason()` above, which returns live,
+     * unclassified findings from the existing intelligence composers.
+     */
+    public function findings(Request $request, string $tenantId): JsonResponse
+    {
+        try {
+            $data = $request->validate([
+                'sources' => ['nullable', 'array'],
+                'sources.*' => ['string'],
+                'case_id' => ['nullable', 'string'],
+                'limit' => ['nullable', 'integer', 'min:1', 'max:200'],
+            ]);
+
+            $filters = array_filter([
+                'case_id' => $data['case_id'] ?? null,
+                'limit' => $data['limit'] ?? 50,
+            ], static fn ($v) => $v !== null);
+
+            $result = $this->findingComposer->compose((array) ($data['sources'] ?? []), $filters, $tenantId);
+
+            $payload = [
+                'findings' => array_map(static fn ($finding) => $finding->toArray(), $result['findings']),
+                'undetermined' => $result['undetermined'],
+                'sources' => $result['sources'],
+            ];
+
+            $this->audit($request, $tenantId, 'findings', [
+                'capability' => 'findings.retrieve',
+                'params_summary' => ['finding_count' => count($payload['findings'])],
+                'confidence' => null,
+            ]);
+
+            return $this->success('ok', $payload);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    /** `graph.patterns` — findings.retrieve preset to the operational-pattern source (PatternDetector, reused). */
+    public function patterns(Request $request, string $tenantId): JsonResponse
+    {
+        try {
+            $result = $this->findingComposer->compose(['operational_patterns'], [], $tenantId);
+            $payload = ['findings' => array_map(static fn ($f) => $f->toArray(), $result['findings']), 'undetermined' => $result['undetermined'], 'sources' => $result['sources']];
+
+            $this->audit($request, $tenantId, 'patterns', ['capability' => 'graph.patterns', 'params_summary' => ['finding_count' => count($payload['findings'])], 'confidence' => null]);
+
+            return $this->success('ok', $payload);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    /** `graph.root_cause` — findings.retrieve preset to the operational-risk root-cause source (RiskAnalyzer, reused). Always HYPOTHESIS. */
+    public function rootCause(Request $request, string $tenantId): JsonResponse
+    {
+        try {
+            $result = $this->findingComposer->compose(['operational_risk_root_cause'], [], $tenantId);
+            $payload = ['findings' => array_map(static fn ($f) => $f->toArray(), $result['findings']), 'undetermined' => $result['undetermined'], 'sources' => $result['sources']];
+
+            $this->audit($request, $tenantId, 'root_cause', ['capability' => 'graph.root_cause', 'params_summary' => ['finding_count' => count($payload['findings'])], 'confidence' => null]);
+
+            return $this->success('ok', $payload);
+        } catch (Throwable $exception) {
+            return $this->handle($exception);
+        }
+    }
+
+    /** `graph.risk_indicators` — findings.retrieve preset to the adverse-trend future-risk source (RiskAnalyzer::deteriorationRisks(), reused). Always PREDICTION. */
+    public function riskIndicators(Request $request, string $tenantId): JsonResponse
+    {
+        try {
+            $result = $this->findingComposer->compose(['operational_future_risk'], [], $tenantId);
+            $payload = ['findings' => array_map(static fn ($f) => $f->toArray(), $result['findings']), 'undetermined' => $result['undetermined'], 'sources' => $result['sources']];
+
+            $this->audit($request, $tenantId, 'risk_indicators', ['capability' => 'graph.risk_indicators', 'params_summary' => ['finding_count' => count($payload['findings'])], 'confidence' => null]);
 
             return $this->success('ok', $payload);
         } catch (Throwable $exception) {

@@ -113,23 +113,32 @@ final class GraphHealthNeo4jIntegrationTest extends TestCase
             new GraphChangeGovernanceService(),
         );
 
+        // `auth.tenantId`/`auth.role` are the request attributes AuthenticateJwt
+        // sets in production (see Controller::authTenantId) — this app has no
+        // Eloquent user/guard, so setUserResolver() (which only affects
+        // $request->user()) would never actually exercise the controller's
+        // real auth check.
+
         // 1. Unauthenticated -> 401
         $unauthReq = Request::create('/api/graph/analytics/health/dashboard', 'GET', ['tenant_id' => 't1']);
         self::assertSame(401, $controller->dashboard($unauthReq)->getStatusCode());
 
         // 2. Cross-tenant -> 403
         $crossReq = Request::create('/api/graph/analytics/health/dashboard', 'GET', ['tenant_id' => 't2']);
-        $crossReq->setUserResolver(static fn (): object => (object) ['tenant_id' => 't1', 'is_platform_admin' => false]);
+        $crossReq->attributes->set('auth.tenantId', 't1');
+        $crossReq->attributes->set('auth.role', 'member');
         self::assertSame(403, $controller->dashboard($crossReq)->getStatusCode());
 
         // 3. Same-tenant -> 200
         $okReq = Request::create('/api/graph/analytics/health/dashboard', 'GET', ['tenant_id' => 't1']);
-        $okReq->setUserResolver(static fn (): object => (object) ['tenant_id' => 't1', 'is_platform_admin' => false]);
+        $okReq->attributes->set('auth.tenantId', 't1');
+        $okReq->attributes->set('auth.role', 'member');
         self::assertSame(200, $controller->dashboard($okReq)->getStatusCode());
 
         // 4. Platform admin -> 200
         $adminReq = Request::create('/api/graph/analytics/health/dashboard', 'GET', ['tenant_id' => 't2']);
-        $adminReq->setUserResolver(static fn (): object => (object) ['tenant_id' => 't1', 'is_platform_admin' => true]);
+        $adminReq->attributes->set('auth.tenantId', 't1');
+        $adminReq->attributes->set('auth.role', 'admin');
         self::assertSame(200, $controller->dashboard($adminReq)->getStatusCode());
     }
 }

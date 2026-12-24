@@ -47,8 +47,18 @@ final class GraphQuarantineController extends Controller
         // no Eloquent user/guard at all (AuthenticateJwt sets request
         // attributes only), so $request->user() is always null and the old
         // check here made every call 401 regardless of who sent it.
-        $reviewerId = $request->attributes->get('auth.onBehalfOf')
-            ?? $this->actorId($request);
+        //
+        // approve() specifically requires an attributable reviewer (human
+        // token, or a service token carrying on_behalf_of) — APPROVED is
+        // read elsewhere as "a human validated this," so a bare service
+        // token must not be able to reach it. reject() below keeps the
+        // looser auth.onBehalfOf ?? (actorId() ?: auth()->id()) fallback on
+        // purpose.
+        try {
+            $reviewerId = $this->attributableReviewerId($request);
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        }
 
         try {
             $updated = $this->reviewService->approve(
@@ -75,7 +85,7 @@ final class GraphQuarantineController extends Controller
         ]);
 
         $reviewerId = $request->attributes->get('auth.onBehalfOf')
-            ?? $this->actorId($request);
+            ?? ($this->actorId($request) ?: (string) auth()->id());
 
         try {
             $updated = $this->reviewService->reject(

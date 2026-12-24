@@ -16,10 +16,15 @@ use RuntimeException;
 /**
  * Self-Evolving KG relationship-ingest — the human review surface for
  * candidates RelationshipIngestService persisted as PENDING_APPROVAL.
- * Same actor-identity pattern as GraphQuarantineController
- * (`auth.onBehalfOf` first, falling back to the authenticated caller's own
- * id) — `AuthenticateCrossProductCaller` accepts a real human token on
- * this same route group, not only a service token.
+ * `AuthenticateCrossProductCaller` accepts a real human token on this same
+ * route group, not only a service token.
+ *
+ * approve() requires Controller::attributableReviewerId() — a human token,
+ * or a service token carrying on_behalf_of — because APPROVED is read
+ * elsewhere as "a human validated this." reject()/rollback() keep the
+ * looser `auth.onBehalfOf` ?? actorId() pattern: declining or reverting a
+ * candidate isn't asserting a validated fact, so a bare service-to-service
+ * call (e.g. an automated re-validation sweep) can still do those.
  */
 final class RelationshipRecommendationController extends Controller
 {
@@ -54,7 +59,12 @@ final class RelationshipRecommendationController extends Controller
     public function approve(Request $request, string $tenantId, string $id): JsonResponse
     {
         $validated = $request->validate(['reason' => ['nullable', 'string', 'max:1000']]);
-        $reviewerId = (string) ($request->attributes->get('auth.onBehalfOf') ?? $this->actorId($request));
+
+        try {
+            $reviewerId = $this->attributableReviewerId($request);
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        }
 
         try {
             $result = $this->governance->approve($tenantId, $id, $reviewerId, (string) ($validated['reason'] ?? ''));

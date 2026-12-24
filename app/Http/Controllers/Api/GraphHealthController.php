@@ -35,6 +35,11 @@ final class GraphHealthController extends Controller
         // Eloquent user/guard in this app (see AuthenticateJwt's docblock),
         // so identity and tenant must come from here, never from $request->user().
         $authTenantId = $this->authTenantId($request);
+
+        if ($authTenantId === '') {
+            return response()->json(['message' => 'Unauthenticated.'], 401);
+        }
+
         $isPlatformAdmin = Role::tryFromName($request->attributes->get('auth.role')) === Role::ADMIN;
         $requestedTenantId = isset($validated['tenant_id']) ? (string) $validated['tenant_id'] : $authTenantId;
 

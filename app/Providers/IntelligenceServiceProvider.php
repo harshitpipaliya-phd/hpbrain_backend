@@ -96,6 +96,18 @@ final class IntelligenceServiceProvider extends ServiceProvider
         // (transient) is correct, same reasoning as GraphQueryPort above.
         $this->app->bind(RelationshipRecommendationRepositoryInterface::class, EloquentRelationshipRecommendationRepository::class);
 
+        // Finding contract — same "bind the composite, resolve each member via
+        // the container" pattern used across this program's other products.
+        $this->app->bind(\App\Domain\Intelligence\Findings\FindingComposer::class, fn ($app) => new \App\Domain\Intelligence\Findings\FindingComposer([
+            $app->make(\App\Domain\Intelligence\Findings\Sources\HypothesisFindingSource::class),
+            // B2 — pattern/root-cause/future-risk, reusing PatternDetector/
+            // RiskAnalyzer exactly as IntelligenceEngine::forOrganization()
+            // already computes them.
+            $app->make(\App\Domain\Intelligence\Findings\Sources\PatternFindingSource::class),
+            $app->make(\App\Domain\Intelligence\Findings\Sources\OperationalRiskRootCauseFindingSource::class),
+            $app->make(\App\Domain\Intelligence\Findings\Sources\OperationalFutureRiskFindingSource::class),
+        ], $app->make(\App\Domain\Undetermined\SufficiencyCheck::class), $app->make(\App\Domain\Intelligence\Findings\FindingClassifier::class)));
+
         $this->app->scoped(\App\Domain\Graph\Enrichment\GraphEnrichmentEngine::class, function ($app) {
             return new \App\Domain\Graph\Enrichment\GraphEnrichmentEngine(
                 quarantineRepository: $app->make(\App\Domain\Graph\Enrichment\QuarantineRepository::class),
