@@ -1,0 +1,19 @@
+{
+    "dataset_version": "1.0.0",
+    "generated_at": "2026-12-25T04:44:05+00:00",
+    "tenant": "1000010",
+    "metrics": {
+        "contract.evidence_retrieval_precision": 1,
+        "isolation.case_pass_rate": 1,
+        "contract.case_pass_rate": 1,
+        "sync.outbox_failed_rate": 0,
+        "sync.outbox_missing_endpoint_rate": 0,
+        "enrichment.live_validation_rejection_rate": 1,
+        "relationship.contradiction_vocabulary_coverage": 0,
+        "reasoning.source_health_ratio": 0.5,
+        "reasoning.undetermined_rate": 0,
+        "reasoning.confidence_measured_rate": 0.1429,
+        "reasoning.hypothesis_evidence_attachment_rate": 1,
+        "health.governance_lifecycle_pass_rate": 1
+    }
+}

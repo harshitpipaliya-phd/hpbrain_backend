@@ -9,6 +9,7 @@ use App\Domain\Graph\Health\LlmGraphRecommendationAdvisor;
 use App\Domain\Graph\Health\Neo4jGraphCorrectionWriter;
 use Laudis\Neo4j\Contracts\ClientInterface;
 use Laudis\Neo4j\Databags\SummarizedResult;
+use Laudis\Neo4j\Types\CypherMap;
 use Tests\TestCase;
 
 final class GraphHealthPhase2Test extends TestCase
@@ -26,12 +27,18 @@ final class GraphHealthPhase2Test extends TestCase
 
         config()->set('graph.sync.writes_enabled', true);
         $summary = null;
-        $emptyResult = new SummarizedResult($summary, []);
+        // One matched row (nodeId=n2, no prior merge/archive state) — an
+        // EMPTY result here would mean "nothing matched", which the fixed
+        // writer now correctly reports as noop_no_match rather than a false
+        // "applied: true" (the exact bug this pass fixed).
+        $matchedResult = new SummarizedResult($summary, [
+            new CypherMap(['nodeId' => 'n2', 'priorMergedInto' => null, 'priorArchived' => null]),
+        ]);
 
         $client = $this->createMock(ClientInterface::class);
         $client->expects(self::exactly(2))
             ->method('run')
-            ->willReturn($emptyResult);
+            ->willReturn($matchedResult);
 
         $governance = new GraphChangeGovernanceService(null, new Neo4jGraphCorrectionWriter($client));
         $governance->propose([
@@ -41,13 +48,13 @@ final class GraphHealthPhase2Test extends TestCase
             'action' => 'merge_duplicate_entities',
             'target_ids' => ['n1', 'n2'],
             'proposed_patch' => ['primary_id' => 'n1', 'merge_ids' => ['n2']],
-        ], 'system');
+        ], 'system', 't1');
 
-        $governance->approve('prop-1', 'alice');
-        $applied = $governance->applyApproved('prop-1', 'alice');
+        $governance->approve('prop-1', 't1', 'alice');
+        $applied = $governance->applyApproved('prop-1', 't1', 'alice');
         self::assertTrue($applied['write_result']['applied']);
 
-        $rolledBack = $governance->rollback('prop-1', 'alice', 'Revert');
+        $rolledBack = $governance->rollback('prop-1', 't1', 'alice', 'Revert');
         self::assertSame('rolled_back', $rolledBack['proposal']['status']);
         self::assertTrue($rolledBack['rollback_result']['rolled_back']);
     }

@@ -43,6 +43,10 @@ final class GraphHealthEndToEndTest extends TestCase
             ],
             'proposed_by' => 'ai-engine',
         ]);
+        // The real route group resolves this from the JWT via EnsureTenantScope
+        // (bootstrap/app.php:59) before the controller ever runs; set directly
+        // here since this test calls the controller without that middleware.
+        $proposeReq->attributes->set('auth.tenantId', 't1');
         $proposeRes = $controller->propose($proposeReq);
         self::assertSame(201, $proposeRes->getStatusCode());
 
@@ -51,6 +55,7 @@ final class GraphHealthEndToEndTest extends TestCase
             'reviewer' => 'admin',
             'comment' => 'Approved for E2E',
         ]);
+        $approveReq->attributes->set('auth.tenantId', 't1');
         $approveRes = $controller->approve($approveReq, 'e2e-prop-1');
         self::assertSame(200, $approveRes->getStatusCode());
 
@@ -60,6 +65,7 @@ final class GraphHealthEndToEndTest extends TestCase
             'before_state' => ['n2' => 'active'],
             'after_state' => ['n2' => 'merged'],
         ]);
+        $applyReq->attributes->set('auth.tenantId', 't1');
         $applyRes = $controller->apply($applyReq, 'e2e-prop-1');
         self::assertSame(200, $applyRes->getStatusCode());
 
@@ -68,6 +74,7 @@ final class GraphHealthEndToEndTest extends TestCase
             'actor' => 'admin',
             'reason' => 'E2E rollback verification',
         ]);
+        $rollbackReq->attributes->set('auth.tenantId', 't1');
         $rollbackRes = $controller->rollback($rollbackReq, 'e2e-prop-1');
         self::assertSame(200, $rollbackRes->getStatusCode());
         self::assertSame('rolled_back', $rollbackRes->getData(true)['proposal']['status']);
@@ -86,7 +93,7 @@ final class GraphHealthEndToEndTest extends TestCase
             'product' => 'K-12',
             'action' => 'revalidate_or_refresh_knowledge',
             'target_ids' => ['s1'],
-        ], 'system');
+        ], 'system', 't1');
 
         self::assertSame('pending_approval', $proposal['status']);
     }
