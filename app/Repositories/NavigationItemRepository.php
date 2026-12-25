@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace App\Repositories;
 
+use App\Domain\Navigation\NavigationDefaults;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Ramsey\Uuid\Uuid;
 
 final class NavigationItemRepository extends BaseRepository
 {
@@ -52,6 +55,7 @@ final class NavigationItemRepository extends BaseRepository
             'role_key'            => $data['role_key'],
             'item_key'            => $data['item_key'],
             'label'               => $data['label'],
+            'description'         => $data['description'] ?? null,
             'icon'                => $data['icon'] ?? null,
             'route'               => $data['route'] ?? null,
             'parent_id'           => $data['parent_id'] ?? null,
@@ -60,6 +64,8 @@ final class NavigationItemRepository extends BaseRepository
             'required_permission' => $data['required_permission'] ?? null,
             'required_flag'       => $data['required_flag'] ?? null,
             'required_module'     => $data['required_module'] ?? null,
+            'requires_org'        => $data['requires_org'] ?? true,
+            'is_collapsible'      => $data['is_collapsible'] ?? false,
             'children'            => isset($data['children']) ? json_encode($data['children']) : null,
             'created_by'          => $data['created_by'],
             'created_date'        => $now,
@@ -79,6 +85,7 @@ final class NavigationItemRepository extends BaseRepository
             'role_key'            => 'role_key',
             'item_key'            => 'item_key',
             'label'               => 'label',
+            'description'         => 'description',
             'icon'                => 'icon',
             'route'               => 'route',
             'parent_id'           => 'parent_id',
@@ -87,6 +94,8 @@ final class NavigationItemRepository extends BaseRepository
             'required_permission' => 'required_permission',
             'required_flag'       => 'required_flag',
             'required_module'     => 'required_module',
+            'requires_org'        => 'requires_org',
+            'is_collapsible'      => 'is_collapsible',
         ];
 
         foreach ($map as $key => $column) {
@@ -107,5 +116,131 @@ final class NavigationItemRepository extends BaseRepository
     public function delete(string $tenantId, string $id): bool
     {
         return $this->scoped($tenantId)->where('id', $id)->delete() > 0;
+    }
+
+    /**
+     * Writes this tenant's menu rows from NavigationDefaults the first time
+     * anyone asks for its navigation, so a tenant gets a working sidebar
+     * without a provisioning step having to run for it first.
+     *
+     * Content never varies per tenant today, so "any row already exists for
+     * this tenant+industry" is enough signal that seeding already happened —
+     * there is no partial state to detect or repair.
+     */
+    public function ensureSeeded(string $tenantId, string $industryCode): void
+    {
+        $exists = $this->scoped($tenantId)->where('industry_code', $industryCode)->exists();
+
+        if ($exists) {
+            return;
+        }
+
+        $now = $this->now();
+        $sections = NavigationDefaults::sections();
+        $items = NavigationDefaults::items();
+        $rows = [];
+
+        foreach (NavigationDefaults::roleViews() as $roleKey => $visibleKeys) {
+            $visibleKeys = array_flip($visibleKeys);
+            $sectionIds = [];
+            $sectionOrder = 0;
+
+            foreach ($items as $item) {
+                if (! isset($visibleKeys[$item['key']])) {
+                    continue;
+                }
+
+                $sectionKey = $item['section'];
+
+                if (! isset($sectionIds[$sectionKey])) {
+                    $section = self::findSection($sections, $sectionKey);
+                    $sectionIds[$sectionKey] = Uuid::uuid4()->toString();
+
+                    $rows[] = [
+                        'id'                  => $sectionIds[$sectionKey],
+                        'tenant_id'           => $tenantId,
+                        'industry_code'       => $industryCode,
+                        'role_key'            => $roleKey,
+                        'item_key'            => 'section:'.$sectionKey,
+                        'label'               => $section['label'],
+                        'description'         => null,
+                        'icon'                => null,
+                        'route'               => null,
+                        'parent_id'           => null,
+                        'sort_order'          => $sectionOrder++,
+                        'is_visible'          => true,
+                        'required_permission' => null,
+                        'required_flag'       => null,
+                        'required_module'     => null,
+                        'requires_org'        => false,
+                        'is_collapsible'      => $section['collapsible'],
+                        'children'            => null,
+                        'created_by'          => 'system',
+                        'created_date'        => $now,
+                        'updated_date'        => $now,
+                    ];
+                }
+            }
+
+            $itemOrder = [];
+
+            foreach ($items as $item) {
+                if (! isset($visibleKeys[$item['key']])) {
+                    continue;
+                }
+
+                $sectionKey = $item['section'];
+                $itemOrder[$sectionKey] = ($itemOrder[$sectionKey] ?? -1) + 1;
+
+                $rows[] = [
+                    'id'                  => Uuid::uuid4()->toString(),
+                    'tenant_id'           => $tenantId,
+                    'industry_code'       => $industryCode,
+                    'role_key'            => $roleKey,
+                    'item_key'            => $item['key'],
+                    'label'               => $item['label'],
+                    'description'         => $item['description'] ?? null,
+                    'icon'                => $item['icon'],
+                    'route'               => $item['key'],
+                    'parent_id'           => $sectionIds[$sectionKey],
+                    'sort_order'          => $itemOrder[$sectionKey],
+                    'is_visible'          => true,
+                    'required_permission' => null,
+                    'required_flag'       => null,
+                    'required_module'     => null,
+                    'requires_org'        => true,
+                    'is_collapsible'      => false,
+                    'children'            => null,
+                    'created_by'          => 'system',
+                    'created_date'        => $now,
+                    'updated_date'        => $now,
+                ];
+            }
+        }
+
+        try {
+            foreach (array_chunk($rows, 100) as $chunk) {
+                DB::table($this->table())->insert($chunk);
+            }
+        } catch (QueryException $e) {
+            // Another request seeded this tenant concurrently between the
+            // exists() check above and this insert. Its rows are already
+            // correct — there is nothing for this request to do.
+            if (! str_contains($e->getMessage(), 'navigation_items_tenant_industry_role_key_unique')) {
+                throw $e;
+            }
+        }
+    }
+
+    /** @param array<int, array{key: string, label: string, collapsible: bool}> $sections */
+    private static function findSection(array $sections, string $key): array
+    {
+        foreach ($sections as $section) {
+            if ($section['key'] === $key) {
+                return $section;
+            }
+        }
+
+        throw new \RuntimeException("NavigationDefaults: item references unknown section '{$key}'");
     }
 }

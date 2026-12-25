@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use App\Domain\Organization\DepartmentIntelligenceMetrics;
 use App\Domain\Organization\DepartmentProfile;
 use App\Domain\Organization\DepartmentVerdict;
@@ -38,6 +39,7 @@ final class DepartmentController extends Controller
         private readonly DepartmentVisibilityScope $visibility,
         private readonly AcademicSections $sections,
         private readonly DepartmentIntelligenceMetrics $metrics,
+        private readonly GraphOutbox $outbox,
     ) {
     }
 
@@ -237,6 +239,16 @@ final class DepartmentController extends Controller
 
         $id = DB::transaction(fn () => DB::table($unit->table)->insertGetId($fields));
 
+        // Phase 1 KG/CG: Department node (OrganizationUnit in the universal
+        // vocabulary, Department in GraphVocabulary) on the Brain's own write
+        // path. ERP-side department data is covered separately by the
+        // scheduled org-chart sync (graph:sync-org-chart).
+        $this->outbox->node($t, 'Department', (string) $id, [
+            'name'        => trim($data['name']),
+            'description' => !empty($data['description']) ? trim($data['description']) : null,
+            'status'      => 1,
+        ]);
+
         return response()->json(
             $this->map((array) DB::table($unit->table)->where($unit->primaryKey, $id)->first(), $unit),
             201,
@@ -327,6 +339,10 @@ final class DepartmentController extends Controller
 
         $n = $query->update($fields);
 
+        if ($n) {
+            $this->outbox->node($t, 'Department', $id, array_intersect_key($data, array_flip(['name', 'description'])));
+        }
+
         return $n ? response()->json(['ok' => true]) : response()->json(['error' => 'department_not_found'], 404);
     }
 
@@ -347,6 +363,10 @@ final class DepartmentController extends Controller
         $this->applyDepartmentVisibilityScope($query, $unit, $t);
 
         $n = $query->update([$unit->field('deletedAt') => now()->format('Y-m-d H:i:s')]);
+
+        if ($n) {
+            $this->outbox->node($t, 'Department', $id, ['status' => 0]);
+        }
 
         return $n ? response()->json(['ok' => true]) : response()->json(['error' => 'department_not_found'], 404);
     }

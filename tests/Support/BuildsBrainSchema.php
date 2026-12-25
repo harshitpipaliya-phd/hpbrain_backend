@@ -577,6 +577,7 @@ trait BuildsBrainSchema
             $t->string('role_key');
             $t->string('item_key');
             $t->string('label');
+            $t->text('description')->nullable();
             $t->string('icon')->nullable();
             $t->string('route')->nullable();
             $t->string('parent_id', 36)->nullable();
@@ -585,6 +586,8 @@ trait BuildsBrainSchema
             $t->string('required_permission')->nullable();
             $t->string('required_flag')->nullable();
             $t->string('required_module')->nullable();
+            $t->boolean('requires_org')->default(true);
+            $t->boolean('is_collapsible')->default(false);
             $t->text('children')->nullable();
             $t->text('created_by');
             $t->timestamp('created_date')->nullable();

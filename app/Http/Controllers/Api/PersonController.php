@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use App\Domain\People\PersonIntelligenceService;
 use App\Domain\People\PersonProfileService;
 use App\Domain\Universal\EntityResolver;
@@ -34,8 +35,10 @@ final class PersonController extends Controller
         'gender', 'unit', 'profile',
     ];
 
-    public function __construct(private readonly EntityResolver $resolver)
-    {
+    public function __construct(
+        private readonly EntityResolver $resolver,
+        private readonly GraphOutbox $outbox,
+    ) {
     }
 
     /**
@@ -417,6 +420,18 @@ final class PersonController extends Controller
 
         $id = DB::transaction(fn () => DB::table($person->table)->insertGetId($fields));
 
+        // Phase 1 KG/CG: Person node, enqueued on the Brain's own write path
+        // only — ERP-side person data is covered separately by the scheduled
+        // org-chart sync (graph:sync-org-chart), since EntityResolver maps
+        // Person to the institute's own table, not a Brain-owned one.
+        $this->outbox->node($t, 'Person', (string) $id, [
+            'firstName' => trim($data['firstName']),
+            'lastName'  => trim($data['lastName']),
+            'email'     => trim($data['email']),
+            'phone'     => !empty($data['phone']) ? trim($data['phone']) : null,
+            'status'    => isset($data['status']) ? (int) $data['status'] : 1,
+        ]);
+
         $created = DB::table($person->table)
             ->select($this->listColumns($person))
             ->where($person->primaryKey, $id)
@@ -597,6 +612,13 @@ final class PersonController extends Controller
             ->whereNull('deleted_at')
             ->update($fields);
 
+        // Phase 1 KG/CG: keep the synced node's properties current, same
+        // pattern CaseRepository::updateFields() uses — only the fields that
+        // actually changed, since Neo4jWriter applies them additively.
+        if ($n) {
+            $this->outbox->node($t, 'Person', $id, $data);
+        }
+
         return $n ? response()->json(['ok' => true]) : response()->json(['error' => 'person_not_found'], 404);
     }
 
@@ -613,6 +635,10 @@ final class PersonController extends Controller
                 'deleted_at'             => now()->format('Y-m-d H:i:s'),
                 $person->field('status') => 0,
             ]);
+
+        if ($n) {
+            $this->outbox->node($t, 'Person', $id, ['status' => 0]);
+        }
 
         return $n ? response()->json(['ok' => true]) : response()->json(['error' => 'person_not_found'], 404);
     }

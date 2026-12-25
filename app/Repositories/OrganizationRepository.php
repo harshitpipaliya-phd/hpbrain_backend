@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repositories;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use App\Domain\Universal\EntityResolver;
 use App\Domain\Universal\SourceSchema;
 use Illuminate\Support\Facades\DB;
@@ -35,6 +36,7 @@ final class OrganizationRepository
     public function __construct(
         private readonly EntityResolver $resolver,
         private readonly SourceSchema $schema,
+        private readonly GraphOutbox $outbox,
     ) {
     }
 
@@ -228,6 +230,16 @@ final class OrganizationRepository
                     $personProfile->field('status') => 1,
                 ]);
             }
+
+            // Phase 1 KG/CG: Organization node. The new organization's own id
+            // (its tenantKey value, $next) is also the new tenant's id — this
+            // fact belongs to the tenant it describes, not to the admin
+            // tenant whose mapping created it.
+            $this->outbox->node((string) $next, 'Organization', (string) $next, [
+                'name'     => $input['name'],
+                'code'     => $input['orgCode'] ?? null,
+                'industry' => $input['industry'] ?? null,
+            ]);
 
             return ['id' => (string) $next] + $input;
         });
