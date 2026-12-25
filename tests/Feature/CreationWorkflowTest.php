@@ -214,4 +214,126 @@ final class CreationWorkflowTest extends TestCase
                 'roles',
             ]);
     }
+
+    /**
+     * Phase 1 KG/CG: creating a department through the Brain's own endpoint
+     * must enqueue a real Department node fact, not just write the ERP row —
+     * this is the producer-side gap that previously left Neo4j with zero
+     * Department nodes.
+     *
+     * @test
+     */
+    public function department_creation_enqueues_a_graph_outbox_node(): void
+    {
+        $response = $this->withHeaders($this->auth())->postJson('/api/v1/departments', [
+            'name'        => 'Nuclear Medicine',
+            'description' => 'Imaging services',
+        ]);
+        $response->assertStatus(201);
+        $deptId = (string) $response->json('id');
+
+        $this->assertDatabaseHas('hpbrain_kg_graph_outbox', [
+            'tenant_id'  => self::TENANT,
+            'kind'       => 'node',
+            'label'      => 'Department',
+            'entity_id'  => $deptId,
+            'status'     => 'PENDING',
+        ]);
+
+        $row = DB::table('hpbrain_kg_graph_outbox')
+            ->where('label', 'Department')->where('entity_id', $deptId)->first();
+        $properties = json_decode($row->properties, true);
+        $this->assertSame('Nuclear Medicine', $properties['name']);
+        $this->assertSame('Imaging services', $properties['description']);
+    }
+
+    /**
+     * Phase 1 KG/CG: same guarantee for Person — creation, update, and
+     * archive must each keep the synced node current.
+     *
+     * @test
+     */
+    public function person_creation_update_and_archive_each_enqueue_a_graph_outbox_node(): void
+    {
+        $created = $this->withHeaders($this->auth())->postJson('/api/v1/people', [
+            'employeeId' => 'EMP-5501',
+            'firstName'  => 'Priya',
+            'lastName'   => 'Shah',
+            'email'      => 'priya.shah@example.com',
+        ]);
+        $created->assertStatus(201);
+        $personId = (string) $created->json('id');
+
+        $this->assertDatabaseHas('hpbrain_kg_graph_outbox', [
+            'tenant_id' => self::TENANT,
+            'kind'      => 'node',
+            'label'     => 'Person',
+            'entity_id' => $personId,
+            'status'    => 'PENDING',
+        ]);
+
+        $afterCreate = DB::table('hpbrain_kg_graph_outbox')
+            ->where('label', 'Person')->where('entity_id', $personId)->first();
+        $this->assertSame('Priya', json_decode($afterCreate->properties, true)['firstName']);
+
+        // Manually drain this one row so the next enqueue proves it goes
+        // back to PENDING (the "update re-syncs" behaviour), not that it
+        // merely happened to already be PENDING from creation.
+        DB::table('hpbrain_kg_graph_outbox')
+            ->where('id', $afterCreate->id)->update(['status' => 'SENT']);
+
+        $updated = $this->withHeaders($this->auth())
+            ->patchJson("/api/v1/people/" . self::TENANT . "/{$personId}", ['lastName' => 'Mehta']);
+        $updated->assertOk();
+
+        $afterUpdate = DB::table('hpbrain_kg_graph_outbox')
+            ->where('label', 'Person')->where('entity_id', $personId)->first();
+        $this->assertSame('PENDING', $afterUpdate->status);
+        $this->assertSame('Mehta', json_decode($afterUpdate->properties, true)['lastName']);
+
+        DB::table('hpbrain_kg_graph_outbox')
+            ->where('id', $afterUpdate->id)->update(['status' => 'SENT']);
+
+        $archived = $this->withHeaders($this->auth())
+            ->postJson("/api/v1/people/" . self::TENANT . "/{$personId}/archive");
+        $archived->assertOk();
+
+        $afterArchive = DB::table('hpbrain_kg_graph_outbox')
+            ->where('label', 'Person')->where('entity_id', $personId)->first();
+        $this->assertSame('PENDING', $afterArchive->status);
+        $this->assertSame(0, json_decode($afterArchive->properties, true)['status']);
+    }
+
+    /**
+     * Phase 1 KG/CG: editing an organization through the Brain's own
+     * endpoint must keep its synced Organization node current. Properties
+     * are built from $data (universal field names) rather than the
+     * physical, per-tenant column names in $orgFields/$profileFields, so
+     * they mean the same thing on every tenant's ERP shape.
+     *
+     * @test
+     */
+    public function organization_update_enqueues_a_graph_outbox_node(): void
+    {
+        $response = $this->withHeaders($this->auth())
+            ->patchJson('/api/v1/organizations/' . self::TENANT . '/' . self::TENANT, [
+                'name'      => 'Updated Org Name',
+                'legalName' => 'Updated Org Name Pvt Ltd',
+            ]);
+        $response->assertOk();
+
+        $this->assertDatabaseHas('hpbrain_kg_graph_outbox', [
+            'tenant_id' => self::TENANT,
+            'kind'      => 'node',
+            'label'     => 'Organization',
+            'entity_id' => self::TENANT,
+            'status'    => 'PENDING',
+        ]);
+
+        $row = DB::table('hpbrain_kg_graph_outbox')
+            ->where('label', 'Organization')->where('entity_id', self::TENANT)->first();
+        $properties = json_decode($row->properties, true);
+        $this->assertSame('Updated Org Name', $properties['name']);
+        $this->assertSame('Updated Org Name Pvt Ltd', $properties['legalName']);
+    }
 }

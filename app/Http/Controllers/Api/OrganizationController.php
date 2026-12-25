@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api;
 
+use App\Domain\Graph\Sync\GraphOutbox;
 use App\Domain\Organization\OrganizationStructureService;
 use App\Domain\Universal\EntityResolver;
 use App\Domain\Universal\ResolvedSource;
@@ -34,6 +35,7 @@ final class OrganizationController extends Controller
         private readonly EntityResolver $resolver,
         private readonly OrganizationStructureService $structure,
         private readonly SourceSchema $schema,
+        private readonly GraphOutbox $outbox,
     ) {
     }
 
@@ -210,6 +212,16 @@ final class OrganizationController extends Controller
                 );
             }
         });
+
+        // Phase 1 KG/CG: keep the synced Organization node current. Built
+        // from $data (universal field names already) rather than $orgFields/
+        // $profileFields (physical, per-tenant column names), so the graph
+        // property keys stay the same across every tenant's ERP shape.
+        $properties = [];
+        foreach ($data as $input => $value) {
+            $properties[$inputToUniversal[$input] ?? $input] = $value;
+        }
+        $this->outbox->node($t, 'Organization', $id, $properties);
 
         /*
             `ok` FIRST, THE ROW BESIDE IT. The shipped contract is {ok:true} and

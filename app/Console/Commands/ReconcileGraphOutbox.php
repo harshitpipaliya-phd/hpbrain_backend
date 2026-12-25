@@ -7,8 +7,11 @@ namespace App\Console\Commands;
 use App\Domain\Graph\Sync\GraphOutbox;
 use App\Domain\Graph\Sync\IntelligenceFamilyRows;
 use App\Domain\Graph\Sync\Neo4jWriter;
+use App\Domain\Graph\Sync\OrgChartRows;
 use App\Domain\Universal\EntityResolver;
+use App\Domain\Universal\SourceSchema;
 use Illuminate\Console\Command;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -27,7 +30,7 @@ final class ReconcileGraphOutbox extends Command
 
     protected $description = 'Report (and, with --fix, repair) drift between MySQL and the graph outbox/Neo4j.';
 
-    public function handle(EntityResolver $resolver): int
+    public function handle(EntityResolver $resolver, SourceSchema $schema, OrgChartRows $orgChart): int
     {
         $this->reportBacklog();
 
@@ -48,6 +51,10 @@ final class ReconcileGraphOutbox extends Command
 
             foreach (IntelligenceFamilyRows::labels() as $label) {
                 $this->diffLabel($tenantId, $label, $writer, $outbox);
+            }
+
+            foreach (OrgChartRows::labels() as $label) {
+                $this->diffOrgChartLabel($tenantId, $label, $resolver, $schema, $orgChart, $writer, $outbox);
             }
         }
 
@@ -102,6 +109,64 @@ final class ReconcileGraphOutbox extends Command
             foreach (IntelligenceFamilyRows::relationships($tenantId, $label, $row) as $rel) {
                 $outbox->relationship($tenantId, $rel['type'], $rel['fromLabel'], $rel['fromId'], $rel['toLabel'], $rel['toId']);
             }
+        }
+
+        $this->line("  re-enqueued {$missing->count()}.");
+    }
+
+    /**
+     * Same diff as diffLabel(), for Organization/Department/Person — whose
+     * table is resolved per tenant (OrgChartRows) rather than a static
+     * hpbrain_* name.
+     *
+     * KNOWN LIMITATION, STATED PLAINLY: this only catches an org-chart
+     * entity NOT YET in Neo4j at all. A row that already synced once and was
+     * then edited directly in the ERP (the normal case for Person/
+     * Department — see PersonController/DepartmentController's own
+     * docblocks) will not be caught here, because existingIds() only answers
+     * "does a node with this id exist", not "are its properties current".
+     * Closing that gap needs a change-detection pass this command does not
+     * attempt — tracked as follow-up work, not silently assumed solved.
+     */
+    private function diffOrgChartLabel(
+        string $tenantId,
+        string $label,
+        EntityResolver $resolver,
+        SourceSchema $schema,
+        OrgChartRows $orgChart,
+        Neo4jWriter $writer,
+        ?GraphOutbox $outbox,
+    ): void {
+        try {
+            $source = $orgChart->source($resolver, $tenantId, $label);
+        } catch (\Throwable) {
+            // Unmapped for this tenant — nothing to diff, not an error.
+            return;
+        }
+
+        /** @var Collection $rows */
+        $rows = $orgChart->rows($source, $tenantId);
+
+        if ($rows->isEmpty()) {
+            return;
+        }
+
+        $ids = $rows->map(fn ($row) => $orgChart->idOf($source, $row))->all();
+        $existing = array_flip($writer->existingIds($tenantId, $label, $ids));
+        $missing = $rows->filter(fn ($row) => ! isset($existing[$orgChart->idOf($source, $row)]));
+
+        if ($missing->isEmpty()) {
+            return;
+        }
+
+        $this->warn(sprintf('Tenant %s / %s: %d of %d missing from Neo4j.', $tenantId, $label, $missing->count(), count($ids)));
+
+        if ($outbox === null) {
+            return;
+        }
+
+        foreach ($missing as $row) {
+            $outbox->node($tenantId, $label, $orgChart->idOf($source, $row), $orgChart->properties($schema, $source, $row, $label));
         }
 
         $this->line("  re-enqueued {$missing->count()}.");

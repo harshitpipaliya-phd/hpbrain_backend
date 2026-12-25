@@ -24,14 +24,14 @@ therefore excluded from this number.
 
 | Metric | p50 ms | p95 ms | p99 ms | mean ms | min ms | max ms |
 |---|---|---|---|---|---|---|
-| EvidenceOrchestrator::build() alone | 2852.591 | 3294.501 | 3294.501 | 2909.351 | 2580.961 | 3294.501 |
-| Full in-process pipeline (orchestrator + citation + completeWithRag, fake provider) | 2658.955 | 2742.743 | 2742.743 | 2620.473 | 2459.720 | 2742.743 |
-| RetrievalService::searchDocuments() alone | 573.815 | 602.208 | 602.208 | 578.943 | 560.808 | 602.208 |
+| EvidenceOrchestrator::build() alone | 1468.973 | 1584.854 | 1584.854 | 1507.489 | 1468.640 | 1584.854 |
+| Full in-process pipeline (orchestrator + citation + completeWithRag, fake provider) | 1544.241 | 2841.963 | 2841.963 | 1930.644 | 1405.727 | 2841.963 |
+| RetrievalService::searchDocuments() alone | 368.041 | 408.941 | 408.941 | 381.342 | 367.045 | 408.941 |
 
 | Memory | Value |
 |---|---|
-| `memory_get_peak_usage(true)` before this benchmark's timed loops | 142 MB |
-| `memory_get_peak_usage(true)` after this benchmark's timed loops | 142 MB |
+| `memory_get_peak_usage(true)` before this benchmark's timed loops | 150 MB |
+| `memory_get_peak_usage(true)` after this benchmark's timed loops | 150 MB |
 
 ## `RetrievalService::searchDocuments()`'s O(n) hot path — what was, and was not, exercised
 
