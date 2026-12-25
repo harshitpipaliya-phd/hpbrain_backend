@@ -8,6 +8,8 @@ use App\Domain\Graph\Analytics\EloquentRelationshipRecommendationRepository;
 use App\Domain\Graph\Analytics\RelationshipRecommendationRepositoryInterface;
 use App\Domain\Graph\GraphProjection;
 use App\Domain\Graph\GraphQueryPort;
+use App\Domain\Graph\Health\EloquentGraphGovernanceRepository;
+use App\Domain\Graph\Health\GraphGovernanceRepositoryInterface;
 use App\Domain\Graph\Neo4jGraphAdapter;
 use App\Domain\Intelligence\OrganizationDataProfiler;
 use App\Domain\School\DatasetRegistry;
@@ -95,6 +97,22 @@ final class IntelligenceServiceProvider extends ServiceProvider
         // it could not be container-resolved at all. Stateless, so bind()
         // (transient) is correct, same reasoning as GraphQueryPort above.
         $this->app->bind(RelationshipRecommendationRepositoryInterface::class, EloquentRelationshipRecommendationRepository::class);
+
+        // Epic 6 Graph Health governance — the same never-bound-anywhere gap as
+        // RelationshipRecommendationRepositoryInterface above, found 2026-12-25
+        // while wiring the Health Monitoring screen: GraphChangeGovernanceService's
+        // constructor parameter is nullable (?GraphGovernanceRepositoryInterface
+        // $repository = null), so the container silently resolved it to null
+        // instead of failing loudly — every request got a fresh, empty in-memory
+        // proposal store, so an approve/apply/rollback on a proposal_id from an
+        // earlier request always 404'd "not found", even though
+        // EloquentGraphGovernanceRepository (real graph_health_proposals/
+        // graph_entity_versions/graph_health_audit_logs persistence) was fully
+        // written and already covered by its own tests — just never reachable
+        // through the container in production. Confirmed live: POST .../health/
+        // proposals → 201, then POST .../approve on that same id → 422 "not
+        // found", before this binding existed.
+        $this->app->bind(GraphGovernanceRepositoryInterface::class, EloquentGraphGovernanceRepository::class);
 
         // Finding contract — same "bind the composite, resolve each member via
         // the container" pattern used across this program's other products.

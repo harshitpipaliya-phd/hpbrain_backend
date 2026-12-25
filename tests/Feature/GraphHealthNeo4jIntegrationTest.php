@@ -141,4 +141,58 @@ final class GraphHealthNeo4jIntegrationTest extends TestCase
         $adminReq->attributes->set('auth.role', 'admin');
         self::assertSame(200, $controller->dashboard($adminReq)->getStatusCode());
     }
+
+    /**
+     * Confirmed gap, fixed this pass: approve/reject/apply/rollback took no
+     * tenant parameter at all and never checked one anywhere — a caller
+     * holding permission:decision.approve in ANY tenant could act on a
+     * DIFFERENT tenant's proposal simply by knowing its id. No dedicated
+     * regression test existed for this before now.
+     */
+    public function test_governance_actions_refuse_a_cross_tenant_proposal_like_not_found(): void
+    {
+        $controller = new GraphHealthController(
+            new GraphHealthDashboardService(
+                new GraphHealthMonitor(),
+                new GraphQualityScorer(),
+                new GraphRecommendationEngine(),
+                new Neo4jGraphHealthReader(null),
+            ),
+            new GraphChangeGovernanceService(),
+        );
+
+        $proposeReq = Request::create('/api/graph/analytics/health/proposals', 'POST', [
+            'recommendation' => [
+                'id' => 'cross-tenant-prop-1',
+                'category' => 'graph_correction',
+                'action' => 'revalidate_or_refresh_knowledge',
+                'target_ids' => ['n1'],
+            ],
+        ]);
+        $proposeReq->attributes->set('auth.tenantId', 't1');
+        $proposeRes = $controller->propose($proposeReq);
+        self::assertSame(201, $proposeRes->getStatusCode());
+        self::assertSame('t1', $proposeRes->getData(true)['tenant_id']);
+
+        // A caller authenticated for a DIFFERENT tenant must be refused on
+        // every lifecycle action, reported like "not found" (422, the same
+        // convention RelationshipRecommendationController already uses for
+        // this exact exception type), never "forbidden" — so a cross-tenant
+        // caller cannot even confirm the proposal exists.
+        foreach (['approve', 'reject', 'apply', 'rollback'] as $action) {
+            $req = Request::create("/api/graph/analytics/health/proposals/cross-tenant-prop-1/{$action}", 'POST');
+            $req->attributes->set('auth.tenantId', 't2');
+
+            $res = $controller->{$action}($req, 'cross-tenant-prop-1');
+
+            self::assertSame(422, $res->getStatusCode(), "{$action}() must refuse a cross-tenant proposal.");
+            self::assertStringContainsString('not found', $res->getData(true)['message']);
+        }
+
+        // The SAME tenant that proposed it can still approve it — proves
+        // the refusal above is tenant-scoped, not a blanket failure.
+        $approveReq = Request::create('/api/graph/analytics/health/proposals/cross-tenant-prop-1/approve', 'POST');
+        $approveReq->attributes->set('auth.tenantId', 't1');
+        self::assertSame(200, $controller->approve($approveReq, 'cross-tenant-prop-1')->getStatusCode());
+    }
 }

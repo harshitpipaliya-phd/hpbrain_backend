@@ -156,14 +156,14 @@ final class GraphHealthEngineTest extends TestCase
             'target_ids' => ['n1', 'n2'],
             'proposed_patch' => ['primary_id' => 'n1', 'merge_ids' => ['n2']],
             'rationale' => 'Duplicate entity',
-        ], 'ai-engine');
+        ], 'ai-engine', 'tenant-x');
 
         self::assertSame('pending_approval', $proposal['status']);
 
-        $approved = $governance->approve('rec_1', 'alice', 'Looks good');
+        $approved = $governance->approve('rec_1', 'tenant-x', 'alice', 'Looks good');
         self::assertSame('approved', $approved['status']);
 
-        $applied = $governance->applyApproved('rec_1', 'alice', ['n2' => 'exists'], ['n2' => 'merged_into_n1']);
+        $applied = $governance->applyApproved('rec_1', 'tenant-x', 'alice', ['n2' => 'exists'], ['n2' => 'merged_into_n1']);
         self::assertSame('applied', $applied['proposal']['status']);
         self::assertSame(1, $applied['version']['version']);
 
