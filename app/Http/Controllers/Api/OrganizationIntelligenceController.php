@@ -59,6 +59,12 @@ final class OrganizationIntelligenceController extends Controller
         return response()->json($this->intelligence($request));
     }
 
+    /** GET /organization-intelligence/{tenantId}/stories — what needs attention, in plain words. */
+    public function stories(Request $request, \App\Domain\Intelligence\StoryBuilder $stories): JsonResponse
+    {
+        return response()->json(['stories' => $stories->forOrganization($this->tenantId($request))]);
+    }
+
     /**
      * GET /intelligence/{tenantId}/state — "Where are we?"
      */
