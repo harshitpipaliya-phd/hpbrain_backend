@@ -508,6 +508,7 @@ Route::prefix('v1')->group(function () {
         Route::get('organization-intelligence/{tenantId}/gaps', [OrganizationIntelligenceController::class, 'gaps']);
         Route::get('organization-intelligence/{tenantId}/recommendations', [OrganizationIntelligenceController::class, 'recommendations']);
         Route::get('organization-intelligence/{tenantId}/stories', [OrganizationIntelligenceController::class, 'stories']);
+        Route::get('organization-intelligence/{tenantId}/library/{screen}', [OrganizationIntelligenceController::class, 'library']);
         Route::get('organization-intelligence/{tenantId}/profile', [OrganizationIntelligenceController::class, 'profile']);
         // The ONLY route that can spend a model call on the interpretation. Reads above are
         // cache-only; generating needs `create`, so a Viewer cannot cause provider spend.
