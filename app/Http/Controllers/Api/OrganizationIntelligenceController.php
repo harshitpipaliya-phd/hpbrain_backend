@@ -65,6 +65,14 @@ final class OrganizationIntelligenceController extends Controller
         return response()->json(['stories' => $stories->forOrganization($this->tenantId($request))]);
     }
 
+    public function library(Request $request, \App\Domain\Intelligence\ScreenLibrary $library): JsonResponse
+    {
+        $screen = (string) $request->route('screen');
+        abort_unless(in_array($screen, $library::SCREENS, true), 404);
+
+        return response()->json($library->forScreen($this->tenantId($request), $screen));
+    }
+
     /**
      * GET /intelligence/{tenantId}/state — "Where are we?"
      */
