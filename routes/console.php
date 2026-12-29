@@ -163,3 +163,14 @@ Schedule::command('dbconnector:sync-due')
     ->hourly()
     ->withoutOverlapping()
     ->tap(fn ($e) => windows_os() || $e->runInBackground());
+
+// OUTBOX HEALTH ALERT — added 2026-12-28 after LaravelScheduler_hpbrain_backend
+// sat Disabled for ~67 hours with nothing noticing: every existing health
+// signal (this included, before today) only ever logged. Deliberately no
+// ->runInBackground()/->tap() here at all — it's a fast read-only check, so
+// there is nothing for the Windows pipe-inheritance freeze documented above
+// to ever block on, by construction rather than by the Windows-only guard
+// every other entry here needs.
+Schedule::command('graph:outbox-health-alert')
+    ->everyFiveMinutes()
+    ->withoutOverlapping();
