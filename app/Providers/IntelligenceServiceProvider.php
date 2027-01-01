@@ -124,6 +124,11 @@ final class IntelligenceServiceProvider extends ServiceProvider
             $app->make(\App\Domain\Intelligence\Findings\Sources\PatternFindingSource::class),
             $app->make(\App\Domain\Intelligence\Findings\Sources\OperationalRiskRootCauseFindingSource::class),
             $app->make(\App\Domain\Intelligence\Findings\Sources\OperationalFutureRiskFindingSource::class),
+            // The real gap closed 2026-12-31: GapDetector's own output never reached this
+            // contract before, despite IntelligenceEngine::forOrganization() already
+            // computing it alongside risks/patterns.
+            $app->make(\App\Domain\Intelligence\Findings\Sources\OperationalGapFindingSource::class),
+            $app->make(\App\Domain\Intelligence\Findings\Sources\OperationalDecisionFindingSource::class),
         ], $app->make(\App\Domain\Undetermined\SufficiencyCheck::class), $app->make(\App\Domain\Intelligence\Findings\FindingClassifier::class)));
 
         $this->app->scoped(\App\Domain\Graph\Enrichment\GraphEnrichmentEngine::class, function ($app) {

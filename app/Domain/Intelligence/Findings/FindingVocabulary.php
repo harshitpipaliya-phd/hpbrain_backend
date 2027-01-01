@@ -44,7 +44,10 @@ final class FindingVocabulary
 
     public const TYPE_OPERATIONAL_PATTERN = 'operational_pattern';
 
-    public const FINDING_TYPES = [self::TYPE_EXPLANATORY_HYPOTHESIS, self::TYPE_RISK_SIGNAL, self::TYPE_OPERATIONAL_PATTERN];
+    /** A named, closeable absence (GapDetector) or a decision-quality deficiency (DecisionAnalyzer) -- the same conceptual bucket, reused for both. */
+    public const TYPE_OPERATIONAL_GAP = 'operational_gap';
+
+    public const FINDING_TYPES = [self::TYPE_EXPLANATORY_HYPOTHESIS, self::TYPE_RISK_SIGNAL, self::TYPE_OPERATIONAL_PATTERN, self::TYPE_OPERATIONAL_GAP];
 
     public const CONFIDENCE_MEASURED = 'measured';
 
