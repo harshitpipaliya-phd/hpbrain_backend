@@ -841,7 +841,7 @@ final class IngestionService
      * "GR-1001" as the same key, and folding here would throw away the source's
      * own spelling for no additional protection.
      */
-    private function canonicalNaturalKey(string $value): string
+    public static function canonicalNaturalKey(string $value): string
     {
         return trim(preg_replace('/\s+/u', ' ', $value) ?? $value);
     }
@@ -965,7 +965,7 @@ final class IngestionService
                   handling here: the column collates utf8mb4_unicode_ci, so the
                   index already treats GR-1001 and gr-1001 as one key.
                 */
-                $naturalKey = $this->canonicalNaturalKey($naturalKey);
+                $naturalKey = self::canonicalNaturalKey($naturalKey);
 
                 if ($naturalKey === '') {
                     $this->log($tenantId, $jobId, $rowNumber, 'skipped', null, 'Dataset row has an empty external_ref.');
@@ -1005,7 +1005,7 @@ final class IngestionService
                       — and a re-run produces a byte-identical row, which is
                       what makes this idempotent rather than merely protected.
                     */
-                    'id'               => $this->datasetRecordId($tenantId, $dataset, $naturalKey),
+                    'id'               => self::datasetRecordId($tenantId, $dataset, $naturalKey),
                     'tenant_id'        => $tenantId,
                     'org_id'           => $source['config']['org_id'] ?? null,
                     'dataset'          => $dataset,
@@ -1228,7 +1228,7 @@ final class IngestionService
      * same record and cannot disagree. Tenant is inside the hash, which is what
      * keeps two organizations' identically-numbered receipts apart.
      */
-    private function datasetRecordId(string $tenantId, string $dataset, string $naturalKey): string
+    public static function datasetRecordId(string $tenantId, string $dataset, string $naturalKey): string
     {
         return Uuid::uuid5(
             self::ID_NAMESPACE,

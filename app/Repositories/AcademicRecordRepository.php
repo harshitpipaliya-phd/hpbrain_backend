@@ -5,12 +5,13 @@ declare(strict_types=1);
 namespace App\Repositories;
 
 use App\Domain\School\DatasetRegistry;
+use App\Domain\School\ResultImportCache;
 use Illuminate\Support\Facades\DB;
 
 /**
  * Reads over one tenant's academic and fee operational records.
  *
- * THE DATASET NAME IS NEVER LITERAL IN THIS CLASS. It arrives from
+ * The dataset to query comes from
  * DatasetRegistry, which reads the role a tenant declared on its own source.
  * Writing `where('dataset', 'lions-result-data')` here would make every screen
  * that uses it a Lions screen.
@@ -43,7 +44,7 @@ final class AcademicRecordRepository
      *
      * @return array{data: array<int, array<string, mixed>>, total: int, page: int, pageSize: int, dataset: ?string}
      */
-    public function academicForStudent(string $tenantId, string $studentRef, int $page = 1, int $pageSize = 50): array
+    public function academicForStudent(string $tenantId, string $studentRef, int $page = 1, int $pageSize = 50, ?array $student = null): array
     {
         $dataset = $this->datasets->academic($tenantId);
 
@@ -61,7 +62,16 @@ final class AcademicRecordRepository
 
         $total = (int) (clone $query)->count();
 
-        $rows = $query
+        $pending = $student && $total < $student['academicRecords']
+            ? ResultImportCache::read($tenantId, $dataset, $student)
+            : null;
+        if ($pending !== null) {
+            $total = count($pending);
+        }
+
+        $rows = $pending !== null
+            ? collect(array_slice($pending, ($page - 1) * $pageSize, $pageSize))
+            : $query
             ->orderBy('natural_key')
             ->offset(($page - 1) * $pageSize)
             ->limit($pageSize)
@@ -91,6 +101,7 @@ final class AcademicRecordRepository
                     'anomalous'  => $obtained !== null && $total !== null && $obtained > $total,
                 ];
             })->values()->all(),
+            'fromImport' => $pending !== null,
             'total'    => $total,
             'page'     => $page,
             'pageSize' => $pageSize,
@@ -119,28 +130,45 @@ final class AcademicRecordRepository
             ->where('dataset', $dataset)
             ->where('subject_ref', $studentRef);
 
-        $summary = (clone $query)->selectRaw('COUNT(*) n, ROUND(SUM(metric_value), 2) paid')->first();
+        $invoice = $dataset === 'school_fee';
+        if ($invoice) {
+            // Some invoice imports promote net billed, others promote paid.
+            // Read the explicit payment field across all pages for this student.
+            $summary = (object) ['n' => 0, 'paid' => null];
+            foreach ((clone $query)->select('payload')->cursor() as $row) {
+                $summary->n++;
+                $amount = $this->payload($row->payload)['amount_paid'] ?? null;
+                if (is_numeric($amount)) {
+                    $summary->paid += (float) $amount;
+                }
+            }
+        } else {
+            $summary = (clone $query)->selectRaw('COUNT(*) n, ROUND(SUM(metric_value), 2) paid')->first();
+        }
 
         $rows = $query
             ->orderByDesc('occurred_at')
+            ->orderBy('id')
             ->offset(($page - 1) * $pageSize)
             ->limit($pageSize)
             ->get(['id', 'natural_key', 'occurred_at', 'status', 'category', 'sub_category', 'owner_name', 'metric_value', 'payload']);
 
         return [
-            'data' => $rows->map(function ($r): array {
+            'data' => $rows->map(function ($r) use ($invoice): array {
                 $payload = $this->payload($r->payload);
 
                 return [
                     'id'          => (string) $r->id,
                     'naturalKey'  => (string) $r->natural_key,
-                    'receiptDate' => $r->occurred_at,
-                    'receiptNo'   => $payload['Receipt No'] ?? null,
-                    'month'       => $r->sub_category,
-                    'standard'    => $r->status,
-                    'paymentMode' => $r->category,
+                    'receiptDate' => $invoice ? ($payload['payment_date'] ?? null) : $r->occurred_at,
+                    'receiptNo'   => $payload['Receipt No'] ?? $payload['receipt_no'] ?? $payload['invoice_id'] ?? null,
+                    'month'       => $invoice ? ($payload['month'] ?? null) : $r->sub_category,
+                    'standard'    => $invoice ? ($payload['class_name'] ?? null) : $r->status,
+                    'paymentMode' => $invoice ? ($payload['payment_method'] ?? null) : $r->category,
                     'collectedBy' => $r->owner_name,
-                    'amount'      => $r->metric_value === null ? null : round((float) $r->metric_value, 2),
+                    'amount'      => $invoice
+                        ? (is_numeric($payload['amount_paid'] ?? null) ? round((float) $payload['amount_paid'], 2) : null)
+                        : ($r->metric_value === null ? null : round((float) $r->metric_value, 2)),
                     'remarks'     => $payload['Remarks'] ?? null,
                     'bankName'    => $payload['Bank Name'] ?? null,
                     'chequeNo'    => $payload['Cheque No'] ?? null,

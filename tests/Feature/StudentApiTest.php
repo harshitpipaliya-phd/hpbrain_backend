@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Support\Jwt;
+use App\Domain\School\ResultImportCache;
 use Illuminate\Support\Facades\DB;
 use Tests\Support\BuildsBrainSchema;
 use Tests\TestCase;
@@ -289,6 +290,53 @@ final class StudentApiTest extends TestCase
         $response->assertJsonPath('academicRecords.total', 2);
         $response->assertJsonPath('feeRecords.total', 1);
         $response->assertJsonPath('relationship.matched', true);
+    }
+
+    public function test_import_pages_require_a_running_job_and_matching_student_totals(): void
+    {
+        $id = self::LIONS.'-1002';
+        $url = '/api/v1/students/'.self::LIONS.'/'.$id;
+        $this->withHeaders($this->auth(self::LIONS));
+        DB::table('hpbrain_import_jobs')->insert([
+            'id' => 'job', 'tenant_id' => self::LIONS, 'status' => 'processing',
+        ]);
+        DB::table('hpbrain_students')->where('id', $id)
+            ->update(['academic_records' => 2, 'total_marks' => 100, 'total_obtained' => 79]);
+        $rows = [];
+        foreach (['Reading', 'Writing'] as $subject) {
+            $rows[] = (object) [
+                'id' => $subject, 'natural_key' => $subject, 'status' => '1', 'category' => $subject,
+                'sub_category' => 'Final', 'metric_value' => 40, 'quantity' => 50, 'payload' => '{}',
+            ];
+        }
+        ResultImportCache::put(self::LIONS, self::ACADEMIC, '1002', 'job', $rows);
+        $this->getJson($url)->assertOk()->assertJsonPath('academicRecords.total', 0);
+        DB::table('hpbrain_students')->where('id', $id)->update(['total_obtained' => 80]);
+        $this->getJson($url)->assertOk()->assertJsonPath('academicRecords.total', 2);
+        $this->getJson($url.'/academic-records?page=2&page_size=1')->assertOk()
+            ->assertJsonPath('data.0.subject', 'Writing');
+        DB::table('hpbrain_import_jobs')->where('id', 'job')->update(['status' => 'completed']);
+        $this->getJson($url)->assertOk()->assertJsonPath('academicRecords.total', 0);
+    }
+
+    public function test_invoice_fields_and_paid_amount_are_distinct_from_billing_status_and_net_charge(): void
+    {
+        $this->source(self::SUNRISE, 'school_fee', 'fees');
+        $this->record(self::SUNRISE, 'school_fee', 'INV-1', [
+            'subject_ref' => '1001', 'status' => 'Partial', 'category' => 'Tuition',
+            'sub_category' => 'Annual', 'metric_value' => 500, 'occurred_at' => '2026-01-01 00:00:00',
+            'payload' => ['invoice_id' => 'INV-1', 'class_name' => 'Grade 4', 'amount_paid' => '120',
+                'payment_method' => 'UPI', 'payment_date' => '2026-01-03'],
+        ]);
+        $this->withHeaders($this->auth(self::SUNRISE))
+            ->getJson('/api/v1/students/'.self::SUNRISE.'/'.self::SUNRISE.'-1001')
+            ->assertOk()->assertJsonPath('feeRecords.totalPaid', 120)
+            ->assertJsonPath('feeRecords.data.0.amount', 120)
+            ->assertJsonPath('feeRecords.data.0.standard', 'Grade 4')
+            ->assertJsonPath('feeRecords.data.0.month', null)
+            ->assertJsonPath('feeRecords.data.0.receiptNo', 'INV-1')
+            ->assertJsonPath('feeRecords.data.0.receiptDate', '2026-01-03')
+            ->assertJsonPath('feeRecords.data.0.paymentMode', 'UPI');
     }
 
     /** @test */

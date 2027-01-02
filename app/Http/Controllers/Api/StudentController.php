@@ -295,7 +295,7 @@ final class StudentController extends Controller
 
         return response()->json([
             'student'         => $student,
-            'academicRecords' => $this->records->academicForStudent($tenant, $student['studentRef'], 1, 50),
+            'academicRecords' => $this->records->academicForStudent($tenant, $student['studentRef'], 1, 50, $student),
             'feeRecords'      => $this->records->feesForStudent($tenant, $student['studentRef'], 1, 50),
             'relationship'    => $this->studentRelationship($student),
         ]);
@@ -329,6 +329,7 @@ final class StudentController extends Controller
             $student['studentRef'],
             (int) $request->query('page', 1),
             (int) $request->query('page_size', 50),
+            $student,
         ));
     }
 
